@@ -1,6 +1,6 @@
 # URL sources to Spout2
 
-Design proposed for approval · December 1, 2026
+Design approved · December 1, 2026
 
 ## Purpose and scope
 
