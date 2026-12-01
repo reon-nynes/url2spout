@@ -57,7 +57,7 @@ def main():
         delivery = root / "单文件"
         delivery.mkdir()
         launcher = delivery / "WebView2 test.exe"
-        shutil.copyfile(repo / "target/url2spout-webview2-experiment.exe", launcher)
+        shutil.copyfile(repo / "target/url2spout-webview2-portable.exe", launcher)
         profile = root / "profile"
         profile.mkdir()
         name = f"EdgeHTTP-{os.getpid()}"
@@ -76,7 +76,7 @@ def main():
         if not hwnd:
             raise RuntimeError("Packaged WebView2 host did not open")
         try:
-            subprocess.run([repo / "target/native/Release/receiver.exe", name], check=True, timeout=30)
+            subprocess.run([repo / "target/webview2-native/Release/receiver.exe", name], check=True, timeout=30)
             if not {"/overlay.html", "/overlay.css"}.issubset(requests):
                 raise RuntimeError(f"Missing HTTP resource requests in {requests}")
             if list(delivery.iterdir()) != [launcher]:

@@ -1,8 +1,8 @@
-param([ValidateSet('GpuOverlay','PixelOverlay','Fallback','Lifecycle','Profile')][string]$Case='GpuOverlay',[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'target/verification-app'))
+param([ValidateSet('GpuOverlay','PixelOverlay','Fallback','DeviceRecovery','Lifecycle','Profile')][string]$Case='GpuOverlay',[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'target/webview2-verification'))
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $app=Join-Path $AppDir 'url2spout.exe'
-$probe=if($env:URL2SPOUT_TEST_RECEIVER){$env:URL2SPOUT_TEST_RECEIVER}else{Join-Path $root 'target/native/Release/receiver.exe'}
+$probe=if($env:URL2SPOUT_TEST_RECEIVER){$env:URL2SPOUT_TEST_RECEIVER}else{Join-Path $root 'target/webview2-native/Release/receiver.exe'}
 if (!(Test-Path $app)) { throw 'Build the verification client with ./scripts/stage.ps1 -Release -Verification' }
 $testRoot=if($env:URL2SPOUT_TEST_ROOT){$env:URL2SPOUT_TEST_ROOT}else{Join-Path $root 'target/smoke'}
 $testProfile=Join-Path $testRoot ([Guid]::NewGuid().ToString('N'))
@@ -16,7 +16,8 @@ $server=$null
 function Run-Checks([string]$mode) {
     $env:URL2SPOUT_CASE=$mode
     $opts=@{FilePath=$app;WindowStyle='Hidden';PassThru=$true}
-    if($mode -eq 'Fallback'){$opts.ArgumentList='--disable-gpu'}
+    if($mode -eq 'Fallback'){$env:URL2SPOUT_TEST_CAPTURE_UNAVAILABLE=1}
+    if($mode -eq 'DeviceRecovery'){$env:URL2SPOUT_TEST_DEVICE_LOSS=1}
     $p=Start-Process @opts
     try {
         $watch=[Diagnostics.Stopwatch]::StartNew()
@@ -61,7 +62,7 @@ try {
     }
 } finally {
     if ($server -and !$server.HasExited) {$server.Kill()}
-    foreach ($key in 'URL2SPOUT_PROFILE','URL2SPOUT_TEST_FILE','URL2SPOUT_TEST_NAME','URL2SPOUT_FRAME_MODE','URL2SPOUT_CASE','URL2SPOUT_ORIGIN') {
+    foreach ($key in 'URL2SPOUT_PROFILE','URL2SPOUT_TEST_FILE','URL2SPOUT_TEST_NAME','URL2SPOUT_FRAME_MODE','URL2SPOUT_CASE','URL2SPOUT_ORIGIN','URL2SPOUT_TEST_CAPTURE_UNAVAILABLE','URL2SPOUT_TEST_DEVICE_LOSS') {
         Remove-Item "Env:$key" -ErrorAction SilentlyContinue
     }
 }

@@ -1,7 +1,7 @@
-param([string]$Executable=(Join-Path (Split-Path $PSScriptRoot) 'target/url2spout-portable.exe'),[switch]$KeepArtifacts)
+param([string]$Executable=(Join-Path (Split-Path $PSScriptRoot) 'target/url2spout-webview2-portable.exe'),[switch]$KeepArtifacts)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
-$receiver=Join-Path $root 'target/native/Release/receiver.exe'
+$receiver=Join-Path $root 'target/webview2-native/Release/receiver.exe'
 if(!(Test-Path $receiver)){throw 'Build the verification receiver first.'}
 $work=Join-Path $env:TEMP ('url2spout portable '+[Guid]::NewGuid().ToString('N'))
 $delivery=New-Item -Type Directory -Force "$work/单文件"
@@ -20,7 +20,7 @@ try{
     $env:URL2SPOUT_PROFILE=$profile.FullName
     $runtimeRoot=Join-Path $env:LOCALAPPDATA 'url2spout/runtime'
     foreach($mode in 'cold','warm','repair'){
-        if($mode -eq 'repair'){Remove-Item -LiteralPath (Join-Path $runtime 'locales/zh-CN.pak')}
+        if($mode -eq 'repair'){Remove-Item -LiteralPath (Join-Path $runtime 'url2spout_ui.dll')}
         $launcher=Start-Process $exe -WorkingDirectory $delivery -PassThru -WindowStyle Hidden
         if(!$launcher.WaitForExit(120000) -or $launcher.ExitCode -ne 0){throw "Launcher failed during $mode run"}
         $ready=@(Get-ChildItem -LiteralPath $runtimeRoot -Recurse -Force -File -Filter '.ready')
@@ -28,7 +28,7 @@ try{
         $runtime=$ready[0].DirectoryName
         if($mode -eq 'cold'){$initialTime=$ready[0].LastWriteTimeUtc}
         if($mode -eq 'warm' -and $ready[0].LastWriteTimeUtc -ne $initialTime){throw 'Warm launch extracted twice'}
-        if(!(Test-Path -LiteralPath "$runtime/locales/zh-CN.pak")){throw 'Missing unpacked locale'}
+        if(!(Test-Path -LiteralPath "$runtime/url2spout_ui.dll")){throw 'Missing unpacked UI library'}
         $end=(Get-Date).AddSeconds(60)
         $window=[IntPtr]::Zero
         do{

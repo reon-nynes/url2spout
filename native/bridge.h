@@ -22,5 +22,3 @@ struct Api {
   int (*preview)(uint64_t, uint32_t, uint32_t, uint8_t *);
   int (*clear_cache)();
 };
-extern const Api browser_api;
-void close_all_browsers();

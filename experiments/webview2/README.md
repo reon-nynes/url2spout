@@ -1,19 +1,14 @@
 # WebView2 capture experiment
 
-A Windows x64 test host for comparing two independently named 1080p30 Spout outputs against the shipping CEF release. It loads the same Rust UI DLL (including its Chinese font), uses the same D3D11 Spout publisher, and uses the shared Evergreen WebView2 Runtime. The default application profile is separate from the CEF build. The host requires a Windows build supporting GraphicsCaptureSession.MinUpdateInterval, tested on Windows 11 build 26200. Install the Evergreen Runtime if it is missing.
-
-Each WebView2 composition controller draws into its own Windows composition visual. Windows Graphics Capture obtains BGRA textures on the sender's D3D11 device. The capture hosts stay offscreen even while the egui control window is visible. The existing control window can be closed to the tray. Receiver timing uses changing pixels in the same local HTML fixture as the CEF benchmark.
-
-This build is for evaluating the renderer. Cache clearing, device loss recovery and a software fallback are outside the experiment. Use the production CEF build for those capabilities.
+The paired CEF and WebView2 measurements are recorded in [the original comparison](../../docs/verification/2026-12-01-webview2.md). The WebView2 host now builds from `native/webview2.cpp` using the regular staging script. The benchmark uses two independently named 1080p30 Spout outputs from identical animated HTML fixtures.
 
 ## Reproduce
 
-Run the following commands in PowerShell 7 from the repository root, in an interactive Windows graphics session with the Evergreen Runtime installed. Run the timed measurements sequentially to avoid competition between the two senders.
+Run the following commands in PowerShell 7 from the repository root, in an interactive Windows graphics session with the Evergreen Runtime installed. For the CEF baseline, stage the CEF release from `main` and pass its directory with `-AppDir`. Run the timed measurements sequentially to avoid competition between the two senders.
 
 ```powershell
 ./scripts/stage.ps1 -Release
 ./scripts/stage.ps1 -Release -Verification
-./experiments/webview2/build.ps1 -Package
 ./experiments/webview2/measure.ps1 -Engine CEF -Seconds 60
 ./experiments/webview2/measure.ps1 -Engine WebView2 -Seconds 60
 ```

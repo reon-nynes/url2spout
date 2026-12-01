@@ -1,7 +1,7 @@
-param([string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'dist'),[switch]$Tray)
+param([string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'dist-webview2'),[switch]$Tray)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
-$receiver=if($env:URL2SPOUT_TEST_RECEIVER){$env:URL2SPOUT_TEST_RECEIVER}else{Join-Path $root 'target/native/Release/receiver.exe'}
+$receiver=if($env:URL2SPOUT_TEST_RECEIVER){$env:URL2SPOUT_TEST_RECEIVER}else{Join-Path $root 'target/webview2-native/Release/receiver.exe'}
 $app=Join-Path $AppDir 'url2spout.exe'
 $testProfile=Join-Path $env:TEMP ('url2spout-background-'+[guid]::NewGuid().ToString('N'))
 New-Item -Type Directory $testProfile | Out-Null
@@ -44,7 +44,9 @@ try{
         }else{$null=[AppWindow]::PostMessage($secondWindow,0x10,[IntPtr]::Zero,[IntPtr]::Zero)}
         if (!$other.WaitForExit(15000)){$other.Kill();throw 'Second app did not exit'}
     }
-    $renders=@(Get-CimInstance Win32_Process -Filter "Name='url2spout.exe'" | Where-Object {$_.ParentProcessId -eq $p.Id -and $_.CommandLine -match '--type=renderer'})
+    $edge=@(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'")
+    $browsers=@($edge | Where-Object ParentProcessId -eq $p.Id | ForEach-Object ProcessId)
+    $renders=@($edge | Where-Object {$_.ParentProcessId -in $browsers -and $_.CommandLine -match '--type=renderer'})
     if(!$renders.Count){throw 'Missing Chromium renderer'}
     foreach($child in $renders){
         $level=[AppWindow]::Integrity($child.ProcessId)

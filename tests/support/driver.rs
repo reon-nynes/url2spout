@@ -34,9 +34,29 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
     let mut a = Source::new(1, file, Canvas::default());
     a.name = std::env::var("URL2SPOUT_TEST_NAME").map_err(|e| e.to_string())?;
     std::fs::write(profile.join("step"), "opening first source").map_err(|e| e.to_string())?;
+    if kind == "Profile" && (api.clear_cache)() == 0 {
+        return Err("Could not clear cache with zero sources".into());
+    }
     runtime.start(&a, true)?;
     std::fs::write(profile.join("step"), "waiting for first paint").map_err(|e| e.to_string())?;
-    wait("first moving local frame", || api.snapshot(1).frames >= 3)?;
+    wait("first moving local frame", || api.snapshot(1).frames >= 3).map_err(|why| {
+        let state = api.snapshot(1);
+        format!(
+            "{why} (path {}, frames {}, renderer {:?})",
+            state.path,
+            state.frames,
+            state.error()
+        )
+    })?;
+    if kind == "DeviceRecovery" {
+        wait("device recreated", || {
+            profile.join("device-recovered").exists()
+        })?;
+        let count = api.snapshot(1).frames;
+        wait("publishing resumed after recovery", || {
+            api.snapshot(1).frames > count + 2
+        })?;
+    }
     if kind == "Lifecycle" {
         let mut b = Source::new(
             2,

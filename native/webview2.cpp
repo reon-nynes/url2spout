@@ -1,0 +1,740 @@
+#include "bridge.h"
+#include "graphics.h"
+#include "snapshot.h"
+#include <DispatcherQueue.h>
+#include <WebView2.h>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <future>
+#include <map>
+#include <memory>
+#include <thread>
+#include <windows.graphics.directx.direct3d11.interop.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Graphics.Capture.h>
+#include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
+#include <winrt/Windows.System.h>
+#include <winrt/Windows.UI.Composition.h>
+#include <wrl.h>
+
+using namespace winrt;
+using namespace winrt::Windows::Graphics::Capture;
+using namespace winrt::Windows::Graphics::DirectX;
+using namespace winrt::Windows::UI::Composition;
+using Microsoft::WRL::Callback;
+namespace fs = std::filesystem;
+namespace {
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+constexpr UINT frame_message = WM_APP + 45, command_message = WM_APP + 46;
+HWND host = nullptr;
+Compositor compositor{nullptr};
+ComPtr<ICoreWebView2Environment3> environment;
+ComPtr<IWICImagingFactory> imaging;
+fs::path profile;
+uint64_t next_generation = 0;
+struct Page;
+std::map<uint64_t, std::shared_ptr<Page>> pages;
+std::string problem() {
+  try {
+    throw;
+  } catch (const hresult_error &e) {
+    return to_string(e.message()) + " (" + std::to_string(e.code().value) + ")";
+  } catch (const std::exception &e) {
+    return e.what();
+  } catch (...) {
+    return "Unknown WebView2 failure";
+  }
+}
+
+struct Page : std::enable_shared_from_this<Page> {
+  const std::string name;
+  std::unique_ptr<Graphics> gpu;
+  const uint64_t id;
+  uint64_t generation = 0, frames = 0, revision = 0;
+  unsigned w, h, fps, retries = 0;
+  double scale;
+  std::wstring url, js;
+  bool stopped = false, paused = false, pending = false, pixel = false,
+       loaded = false;
+  bool snapshot_inflight = false, have_capture = false, recovering = false,
+       failed = false;
+  Clock::time_point deadline{}, capture_start{}, next_snapshot{}, retry_at{};
+  std::string error;
+  ContainerVisual visual{nullptr};
+  Direct3D11CaptureFramePool pool{nullptr};
+  GraphicsCaptureSession session{nullptr};
+  Direct3D11::IDirect3DDevice device{nullptr};
+  ComPtr<ICoreWebView2CompositionController> composition;
+  ComPtr<ICoreWebView2Controller> controller;
+  ComPtr<ICoreWebView2> web;
+  event_token frame_token{};
+  std::vector<uint8_t> pixels;
+#ifdef URL2SPOUT_VERIFY
+  bool injected = false;
+#endif
+  Page(uint64_t key, const Options &o)
+      : name(o.name), gpu(std::make_unique<Graphics>(name)), id(key),
+        w(o.width), h(o.height), fps(o.fps), scale(o.scale),
+        url(to_hstring(o.url)), js(to_hstring(o.style_script)),
+        pixel(o.pixel != 0) {}
+  void open() {
+    auto weak = weak_from_this();
+    check_hresult(environment->CreateCoreWebView2CompositionController(
+        host,
+        Callback<
+            ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
+            [weak](HRESULT hr,
+                   ICoreWebView2CompositionController *c) -> HRESULT {
+              if (auto self = weak.lock(); self && !self->stopped) {
+                try {
+                  check_hresult(hr);
+                  self->composition = c;
+                  ComPtr<ICoreWebView2Controller> ctrl;
+                  check_hresult(c->QueryInterface(IID_PPV_ARGS(&ctrl)));
+                  self->connect(ctrl.Get());
+                } catch (...) {
+                  self->fail(problem());
+                }
+              }
+              return S_OK;
+            })
+            .Get()));
+  }
+  void fail(std::string why) {
+    failed = true;
+    error = std::move(why);
+  }
+  void connect(ICoreWebView2Controller *c) {
+    controller = c;
+    check_hresult(controller->get_CoreWebView2(&web));
+    ComPtr<ICoreWebView2Controller2> transparent;
+    check_hresult(controller.As(&transparent));
+    check_hresult(transparent->put_DefaultBackgroundColor({0, 0, 0, 0}));
+    ComPtr<ICoreWebView2Controller3> sized;
+    check_hresult(controller.As(&sized));
+    check_hresult(sized->put_ShouldDetectMonitorScaleChanges(FALSE));
+    check_hresult(
+        sized->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS));
+    visual = compositor.CreateContainerVisual();
+    check_hresult(composition->put_RootVisualTarget(get_unknown(visual)));
+    set_bounds();
+    check_hresult(controller->put_IsVisible(TRUE));
+    auto weak = weak_from_this();
+    EventRegistrationToken token{};
+    check_hresult(web->add_NewWindowRequested(
+        Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+            [](ICoreWebView2 *, ICoreWebView2NewWindowRequestedEventArgs *args)
+                -> HRESULT { return args->put_Handled(TRUE); })
+            .Get(),
+        &token));
+    check_hresult(web->add_NavigationStarting(
+        Callback<ICoreWebView2NavigationStartingEventHandler>(
+            [weak](ICoreWebView2 *,
+                   ICoreWebView2NavigationStartingEventArgs *) -> HRESULT {
+              if (auto self = weak.lock()) {
+                self->loaded = false;
+                ++self->revision;
+                self->pending = false;
+              }
+              return S_OK;
+            })
+            .Get(),
+        &token));
+    check_hresult(web->add_NavigationCompleted(
+        Callback<ICoreWebView2NavigationCompletedEventHandler>(
+            [weak](ICoreWebView2 *,
+                   ICoreWebView2NavigationCompletedEventArgs *args) -> HRESULT {
+              if (auto self = weak.lock(); self && !self->stopped) {
+                BOOL ok = FALSE;
+                args->get_IsSuccess(&ok);
+                if (ok) {
+                  self->failed = false;
+                  self->error.clear();
+                  self->loaded = true;
+                  self->capture_start = Clock::now();
+                  self->web->ExecuteScript(self->js.c_str(), nullptr);
+                  ComPtr<ICoreWebView2NavigationCompletedEventArgs2> a;
+                  int status = 0;
+                  if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&a))) &&
+                      SUCCEEDED(a->get_HttpStatusCode(&status)) &&
+                      status >= 400)
+                    self->fail("Page returned HTTP " + std::to_string(status));
+                } else {
+                  COREWEBVIEW2_WEB_ERROR_STATUS code{};
+                  args->get_WebErrorStatus(&code);
+                  self->fail("Page load failed (" + std::to_string(code) + ")");
+                }
+              }
+              return S_OK;
+            })
+            .Get(),
+        &token));
+    check_hresult(web->add_ProcessFailed(
+        Callback<ICoreWebView2ProcessFailedEventHandler>(
+            [weak](ICoreWebView2 *,
+                   ICoreWebView2ProcessFailedEventArgs *args) -> HRESULT {
+              if (auto self = weak.lock()) {
+                COREWEBVIEW2_PROCESS_FAILED_KIND kind{};
+                args->get_ProcessFailedKind(&kind);
+                if (kind ==
+                        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED ||
+                    kind ==
+                        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) {
+                  self->fail(
+                      "WebView2 process exited. Stop and restart this source.");
+                }
+              }
+              return S_OK;
+            })
+            .Get(),
+        &token));
+    start_capture();
+    check_hresult(web->Navigate(url.c_str()));
+  }
+  void interval() {
+    // On older capture implementations, publication is still paced locally.
+    if (session.try_as<IGraphicsCaptureSession5>())
+      session.MinUpdateInterval(
+          winrt::Windows::Foundation::TimeSpan{10000000 / (fps * 2)});
+    deadline = {};
+  }
+  void start_capture() {
+    have_capture = false;
+    capture_start = Clock::now();
+    if (pixel)
+      return;
+    try {
+#ifdef URL2SPOUT_VERIFY
+      if (GetEnvironmentVariableW(L"URL2SPOUT_TEST_CAPTURE_UNAVAILABLE",
+                                  nullptr, 0))
+        throw std::runtime_error("Injected capture failure");
+#endif
+      ComPtr<IDXGIDevice> dxgi;
+      check_hresult(gpu->capture_device()->QueryInterface(IID_PPV_ARGS(&dxgi)));
+      check_hresult(CreateDirect3D11DeviceFromDXGIDevice(
+          dxgi.Get(), reinterpret_cast<IInspectable **>(put_abi(device))));
+      auto item = GraphicsCaptureItem::CreateFromVisual(visual);
+      pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+          device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2,
+          {int(w), int(h)});
+      generation = ++next_generation;
+      frame_token = pool.FrameArrived(
+          [key = id, version = generation](auto const &, auto const &) {
+            PostMessageW(host, frame_message, key, version);
+          });
+      session = pool.CreateCaptureSession(item);
+      if (session.try_as<IGraphicsCaptureSession2>())
+        session.IsCursorCaptureEnabled(false);
+      interval();
+      session.StartCapture();
+    } catch (...) {
+      fallback();
+    }
+  }
+  void stop_capture() noexcept {
+    generation = ++next_generation;
+    if (pool && frame_token.value) {
+      pool.FrameArrived(frame_token);
+      frame_token = {};
+    }
+    if (session) {
+      try {
+        session.Close();
+      } catch (const hresult_error &) { /* Device already removed. */
+      }
+      session = nullptr;
+    }
+    if (pool) {
+      try {
+        pool.Close();
+      } catch (const hresult_error &) { /* Pool already closed. */
+      }
+      pool = nullptr;
+    }
+    device = nullptr;
+    pending = false;
+  }
+  void fallback() {
+    stop_capture();
+    pixel = true;
+    next_snapshot = {};
+  }
+  void set_bounds() {
+    visual.Size({float(w), float(h)});
+    ComPtr<ICoreWebView2Controller3> sized;
+    check_hresult(controller.As(&sized));
+    check_hresult(sized->put_RasterizationScale(scale));
+    check_hresult(controller->put_Bounds({0, 0, LONG(w), LONG(h)}));
+  }
+  void resize(unsigned width, unsigned height, unsigned rate, double dpr) {
+    ++revision;
+    w = width;
+    h = height;
+    fps = rate;
+    scale = dpr;
+    pending = false;
+    if (!controller)
+      return;
+    stop_capture();
+    set_bounds();
+    if (gpu)
+      start_capture();
+  }
+  void publish() {
+    auto now = Clock::now();
+    if (paused || !pending || now < deadline)
+      return;
+    if (gpu->publish(w, h)) {
+      ++frames;
+      pending = false;
+      const auto period = std::chrono::nanoseconds(1000000000 / fps);
+      deadline = now - deadline >= period ? now + period : deadline + period;
+    }
+  }
+  void receive() {
+    if (!pool || recovering || failed)
+      return;
+    auto frame = pool.TryGetNextFrame();
+    if (!frame)
+      return;
+    auto size = frame.ContentSize();
+    if (size.Width != int(w) || size.Height != int(h))
+      return;
+    auto access = frame.Surface()
+                      .as<::Windows::Graphics::DirectX::Direct3D11::
+                              IDirect3DDxgiInterfaceAccess>();
+    ComPtr<ID3D11Texture2D> texture;
+    check_hresult(access->GetInterface(IID_PPV_ARGS(&texture)));
+    gpu->capture(texture.Get());
+    pending = true;
+    have_capture = true;
+    publish();
+  }
+  void snapshot() {
+    ComPtr<IStream> stream;
+    check_hresult(CreateStreamOnHGlobal(nullptr, TRUE, &stream));
+    snapshot_inflight = true;
+    auto weak = weak_from_this();
+    HRESULT hr = web->CapturePreview(
+        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, stream.Get(),
+        Callback<ICoreWebView2CapturePreviewCompletedHandler>(
+            [weak, stream, version = revision](HRESULT result) -> HRESULT {
+              if (auto self = weak.lock(); self && !self->stopped) {
+                self->snapshot_inflight = false;
+                if (version != self->revision || self->recovering ||
+                    !self->loaded)
+                  return S_OK;
+                try {
+                  check_hresult(result);
+                  decode_snapshot(imaging.Get(), stream.Get(), self->w, self->h,
+                                  self->pixels);
+                  self->gpu->pixels(self->pixels.data(), self->w, self->h);
+                  self->pending = true;
+                  self->publish();
+                } catch (...) {
+                  self->handle_failure(problem());
+                }
+              }
+              return S_OK;
+            })
+            .Get());
+    if (FAILED(hr)) {
+      snapshot_inflight = false;
+      check_hresult(hr);
+    }
+  }
+  void schedule_recovery() {
+    ++revision;
+    stop_capture();
+    gpu.reset();
+    recovering = true;
+    retry_at = Clock::now() + 500ms;
+  }
+  void handle_failure(std::string why) {
+    if (gpu && FAILED(gpu->capture_device()->GetDeviceRemovedReason())) {
+      schedule_recovery();
+      return;
+    }
+    if (!pixel && pool) {
+      fallback();
+      return;
+    }
+    fail(std::move(why));
+  }
+  Clock::time_point next_device_check{};
+  void tick() {
+    auto now = Clock::now();
+    if (recovering) {
+      if (now < retry_at)
+        return;
+      try {
+        gpu = std::make_unique<Graphics>(name);
+        start_capture();
+        recovering = false;
+        retries = 0;
+#ifdef URL2SPOUT_VERIFY
+        if (injected)
+          std::ofstream(profile / "device-recovered") << "ready";
+#endif
+      } catch (...) {
+        if (++retries >= 3) {
+          fail("Graphics device unavailable. Stop and restart this source.");
+          recovering = false;
+        }
+        retry_at = now + 1s;
+      }
+      return;
+    }
+    if (!loaded || failed)
+      return;
+    // A removed device can stop producing capture callbacks entirely.
+    if (now >= next_device_check && gpu) {
+      next_device_check = now + 1s;
+      HRESULT health = gpu->capture_device()->GetDeviceRemovedReason();
+#ifdef URL2SPOUT_VERIFY
+      if (!injected && frames >= 3 &&
+          GetEnvironmentVariableW(L"URL2SPOUT_TEST_DEVICE_LOSS", nullptr, 0)) {
+        injected = true;
+        health = DXGI_ERROR_DEVICE_REMOVED;
+      }
+#endif
+      if (FAILED(health)) {
+        schedule_recovery();
+        return;
+      }
+    }
+    if (!pixel && !have_capture && now - capture_start > 3s)
+      fallback();
+    if (pixel && !snapshot_inflight && now >= next_snapshot) {
+      next_snapshot = now + std::chrono::nanoseconds(1000000000 / fps);
+      snapshot();
+    }
+    publish();
+  }
+  void close() {
+    stopped = true;
+    ++revision;
+    stop_capture();
+    if (controller)
+      controller->Close();
+    gpu.reset();
+  }
+  void info(Stats &s) {
+    s = {};
+    s.frames = frames;
+    s.path = pixel ? 2 : 1;
+    s.failed = failed || recovering;
+    strncpy_s(s.name, gpu ? gpu->registered_name().c_str() : name.c_str(),
+              _TRUNCATE);
+    strncpy_s(s.error,
+              recovering ? "Reconnecting graphics device" : error.c_str(),
+              _TRUNCATE);
+  }
+};
+LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+  if (msg == command_message) {
+    std::unique_ptr<std::function<void()>> command(
+        reinterpret_cast<std::function<void()> *>(l));
+    (*command)();
+    return 0;
+  }
+  if (msg == frame_message) {
+    auto it = pages.find(w);
+    if (it != pages.end() && it->second->generation == uint64_t(l)) {
+      try {
+        it->second->receive();
+      } catch (...) {
+        it->second->handle_failure(problem());
+      }
+    }
+    return 0;
+  }
+  if (msg == WM_TIMER) {
+    for (auto &[id, page] : pages) {
+      try {
+        page->tick();
+      } catch (...) {
+        page->handle_failure(problem());
+      }
+    }
+    return 0;
+  }
+  if (msg == WM_CLOSE) {
+    PostQuitMessage(0);
+    return 0;
+  }
+  return DefWindowProcW(hwnd, msg, w, l);
+}
+
+// COM objects and their callbacks belong to this thread. The egui thread only
+// submits synchronous commands and never owns a browser or a D3D context.
+template <class F> auto on_sta(F fn) {
+  auto task =
+      std::make_shared<std::packaged_task<decltype(fn())()>>(std::move(fn));
+  auto result = task->get_future();
+  // Dispatch outside a SendMessage callback so WebView2 may make outgoing COM
+  // calls.
+  auto *command = new std::function<void()>([task] { (*task)(); });
+  if (!PostMessageW(host, command_message, 0,
+                    reinterpret_cast<LPARAM>(command))) {
+    auto error = GetLastError();
+    delete command;
+    throw_hresult(HRESULT_FROM_WIN32(error));
+  }
+  return result.get();
+}
+template <class F> void with_page(uint64_t id, F fn) {
+  on_sta([&] {
+    auto it = pages.find(id);
+    if (it != pages.end()) {
+      try {
+        fn(*it->second);
+      } catch (...) {
+        it->second->handle_failure(problem());
+      }
+    }
+  });
+}
+int open_page(uint64_t id, const Options *o, Stats *out) {
+  try {
+    return on_sta([&] {
+      if (pages.contains(id))
+        throw std::runtime_error("Source is already running");
+      auto page = std::make_shared<Page>(id, *o);
+      page->open();
+      pages.emplace(id, page);
+      page->info(*out);
+      if (pages.size() == 1)
+        SetTimer(host, 1, 16, nullptr);
+      return 1;
+    });
+  } catch (...) {
+    *out = {};
+    strncpy_s(out->error, problem().c_str(), _TRUNCATE);
+    return 0;
+  }
+}
+void remove_page(uint64_t id) {
+  auto it = pages.find(id);
+  if (it != pages.end()) {
+    try {
+      it->second->close();
+    } catch (...) {
+    }
+    pages.erase(it);
+  }
+  if (pages.empty())
+    KillTimer(host, 1);
+}
+void close_page(uint64_t id) {
+  on_sta([=] { remove_page(id); });
+}
+void pause_page(uint64_t id, int pause) {
+  with_page(id, [=](Page &p) {
+    p.paused = pause != 0;
+    if (!p.paused) {
+      p.deadline = {};
+      p.publish();
+    }
+  });
+}
+void reload_page(uint64_t id) {
+  with_page(id, [](Page &p) {
+    if (p.web)
+      check_hresult(p.web->Reload());
+  });
+}
+void style_page(uint64_t id, const char *js) {
+  with_page(id, [=](Page &p) {
+    p.js = to_hstring(js);
+    if (p.web)
+      check_hresult(p.web->ExecuteScript(p.js.c_str(), nullptr));
+  });
+}
+void resize_page(uint64_t id, unsigned w, unsigned h, unsigned fps,
+                 float scale) {
+  with_page(id, [=](Page &p) { p.resize(w, h, fps, scale); });
+}
+void stats(uint64_t id, Stats *out) {
+  *out = {};
+  with_page(id, [&](Page &p) { p.info(*out); });
+}
+int preview(uint64_t id, unsigned w, unsigned h, uint8_t *data) {
+  int result = 0;
+  with_page(id, [&](Page &p) {
+    if (p.gpu)
+      result = p.gpu->preview(w, h, data);
+  });
+  return result;
+}
+using CacheResult = std::shared_ptr<std::promise<bool>>;
+HRESULT clear_disk_cache(ICoreWebView2 *web,
+                         ComPtr<ICoreWebView2Controller> temporary,
+                         CacheResult done) {
+  ComPtr<ICoreWebView2_13> api;
+  ComPtr<ICoreWebView2Profile> profile_api;
+  ComPtr<ICoreWebView2Profile2> clear;
+  HRESULT hr = web->QueryInterface(IID_PPV_ARGS(&api));
+  if (SUCCEEDED(hr))
+    hr = api->get_Profile(&profile_api);
+  if (SUCCEEDED(hr))
+    hr = profile_api.As(&clear);
+  if (SUCCEEDED(hr))
+    hr = clear->ClearBrowsingData(
+        COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE,
+        Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>(
+            [done, temporary](HRESULT result) -> HRESULT {
+              if (temporary)
+                temporary->Close();
+              done->set_value(SUCCEEDED(result));
+              return S_OK;
+            })
+            .Get());
+  return hr;
+}
+int cache() {
+  auto done = std::make_shared<std::promise<bool>>();
+  auto result = done->get_future();
+  auto hr = on_sta([&] {
+    for (auto &[id, page] : pages)
+      if (page->web)
+        return clear_disk_cache(page->web.Get(), nullptr, done);
+    // With zero sources, a transient controller opens the same browser profile.
+    return environment->CreateCoreWebView2CompositionController(
+        host,
+        Callback<
+            ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
+            [done](HRESULT hr,
+                   ICoreWebView2CompositionController *comp) -> HRESULT {
+              ComPtr<ICoreWebView2Controller> ctrl;
+              ComPtr<ICoreWebView2> web;
+              if (SUCCEEDED(hr))
+                hr = comp->QueryInterface(IID_PPV_ARGS(&ctrl));
+              if (SUCCEEDED(hr))
+                hr = ctrl->get_CoreWebView2(&web);
+              if (SUCCEEDED(hr))
+                hr = clear_disk_cache(web.Get(), ctrl, done);
+              if (FAILED(hr)) {
+                if (ctrl)
+                  ctrl->Close();
+                done->set_value(false);
+              }
+              return S_OK;
+            })
+            .Get());
+  });
+  return SUCCEEDED(hr) && result.wait_for(15s) == std::future_status::ready &&
+         result.get();
+}
+const Api api = {open_page,   close_page, pause_page, reload_page, style_page,
+                 resize_page, stats,      preview,    cache};
+
+void browser_thread(HINSTANCE instance, std::promise<std::string> ready) {
+  bool started = false;
+  try {
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    init_apartment(apartment_type::single_threaded);
+    winrt::Windows::System::DispatcherQueueController queue{nullptr};
+    DispatcherQueueOptions options{sizeof(options), DQTYPE_THREAD_CURRENT,
+                                   DQTAT_COM_STA};
+    check_hresult(CreateDispatcherQueueController(
+        options,
+        reinterpret_cast<ABI::Windows::System::IDispatcherQueueController **>(
+            put_abi(queue))));
+    compositor = Compositor();
+    check_hresult(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                                   CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(&imaging)));
+    WNDCLASSW wc{};
+    wc.hInstance = instance;
+    wc.lpfnWndProc = wndproc;
+    wc.lpszClassName = L"Url2SpoutCaptureHost";
+    if (!RegisterClassW(&wc))
+      throw_last_error();
+    host = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP, 0,
+                           0, 1920, 1080, nullptr, nullptr, instance, nullptr);
+    if (!host)
+      throw_last_error();
+    HRESULT status = E_PENDING;
+    check_hresult(CreateCoreWebView2EnvironmentWithOptions(
+        nullptr, (profile / L"WebView2").c_str(), nullptr,
+        Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+            [&](HRESULT hr, ICoreWebView2Environment *e) -> HRESULT {
+              status = SUCCEEDED(hr)
+                           ? e->QueryInterface(IID_PPV_ARGS(&environment))
+                           : hr;
+              return S_OK;
+            })
+            .Get()));
+    MSG msg{};
+    while (status == E_PENDING && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    }
+    check_hresult(status);
+    ready.set_value({});
+    started = true;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    }
+  } catch (...) {
+    if (!started)
+      ready.set_value(problem());
+  }
+  while (!pages.empty())
+    remove_page(pages.begin()->first);
+  environment.Reset();
+  imaging.Reset();
+  compositor = nullptr;
+  if (host)
+    DestroyWindow(host);
+}
+} // namespace
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+  std::thread worker;
+  int code = 1;
+  try {
+    profile = _wgetenv(L"URL2SPOUT_PROFILE")
+                  ? fs::path(_wgetenv(L"URL2SPOUT_PROFILE"))
+                  : fs::path(_wgetenv(L"LOCALAPPDATA")) / L"url2spout";
+    fs::create_directories(profile);
+    wchar_t exe[32768]{};
+    if (!GetModuleFileNameW(nullptr, exe, 32768))
+      throw_last_error();
+    auto ui = LoadLibraryW(
+        (fs::path(exe).parent_path() / L"url2spout_ui.dll").c_str());
+    if (!ui)
+      throw_last_error();
+    auto run = reinterpret_cast<int (*)(const Api *)>(
+        GetProcAddress(ui, "url2spout_run"));
+    if (!run)
+      throw_last_error();
+    std::promise<std::string> ready;
+    auto status = ready.get_future();
+    worker = std::thread(browser_thread, instance, std::move(ready));
+    auto error = status.get();
+    if (!error.empty())
+      throw std::runtime_error(error);
+    code = run(&api);
+    PostMessageW(host, WM_CLOSE, 0, 0);
+  } catch (...) {
+    auto error = problem();
+    std::ofstream(profile / L"host-error.txt") << error;
+    if (!_wgetenv(L"URL2SPOUT_CASE")) {
+      auto msg = L"Could not start url2spout. Check that Microsoft Edge "
+                 L"WebView2 Runtime is installed.\n请检查是否已安装 Microsoft "
+                 L"Edge WebView2 运行时。\n\n" +
+                 std::wstring(to_hstring(error));
+      MessageBoxW(nullptr, msg.c_str(), L"url2spout", MB_OK | MB_ICONERROR);
+    }
+    if (host)
+      PostMessageW(host, WM_CLOSE, 0, 0);
+  }
+  if (worker.joinable())
+    worker.join();
+  return code;
+}

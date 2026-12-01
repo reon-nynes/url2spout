@@ -1,8 +1,8 @@
-param([int]$Seconds=60,[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'dist'))
+param([int]$Seconds=60,[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'dist-webview2'))
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $report=Join-Path $root 'target/benchmark.csv'
-$probe=Join-Path $root 'target/native/Release/receiver.exe'
+$probe=Join-Path $root 'target/webview2-native/Release/receiver.exe'
 $app=Join-Path $AppDir 'url2spout.exe'
 $fixture=(Resolve-Path "$root/tests/fixtures/overlay.html").Path
 $results=@()
@@ -31,7 +31,7 @@ foreach ($path in 'GpuOverlay','PixelOverlay') {
         if (!$samples){throw 'No application samples during warm-up'}
         Start-Sleep -Seconds 2
         if ($p.HasExited) {throw "App exited $($p.ExitCode)"}
-        $known=@($p.Id); $tree=Get-CimInstance Win32_Process -Filter "Name='url2spout.exe'"
+        $known=@($p.Id); $tree=Get-CimInstance Win32_Process -Filter "Name='url2spout.exe' OR Name='msedgewebview2.exe'"
         for($i=0;$i -lt 4;$i++){ $known=@($known + @($tree | Where-Object {$_.ParentProcessId -in $known} | ForEach-Object ProcessId) | Select-Object -Unique) }
         $before=@(Get-Process -Id $known -ErrorAction SilentlyContinue)
         $cpu0=($before | Measure-Object CPU -Sum).Sum
