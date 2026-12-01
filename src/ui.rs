@@ -56,6 +56,9 @@ struct App {
     last_preview: Option<(u64, u64)>,
     next_preview: Instant,
     next_stats: Instant,
+    metrics: Option<std::fs::File>,
+    started: Instant,
+    preview_reads: u64,
 }
 impl App {
     fn new(api: &'static Api, ctx: &egui::Context) -> Self {
@@ -68,7 +71,12 @@ impl App {
                 format!("Could not load settings. Saving is disabled for this session. {e}"),
             ),
         };
+        let metrics = std::env::var_os("URL2SPOUT_BENCHMARK")
+            .and_then(|_| std::fs::File::create(file.with_file_name("metrics.tsv")).ok());
         let mut app = Self {
+            metrics,
+            started: Instant::now(),
+            preview_reads: 0,
             config,
             file,
             writable,
@@ -411,6 +419,7 @@ impl App {
                             ));
                         }
                         self.last_preview = Some((s.id, a.stats.frames));
+                        self.preview_reads += 1;
                     }
                     self.next_preview = Instant::now() + Duration::from_millis(100);
                 }
@@ -597,6 +606,20 @@ impl eframe::App for App {
         });
         if Instant::now() >= self.next_stats {
             self.runtime.refresh();
+            if let Some(file) = &mut self.metrics {
+                use std::io::Write;
+                for (&id, active) in &self.runtime.active {
+                    let _ = writeln!(
+                        file,
+                        "{}\t{}\t{}\t{}\t{}",
+                        self.started.elapsed().as_millis(),
+                        id,
+                        active.stats.frames,
+                        active.stats.path,
+                        self.preview_reads
+                    );
+                }
+            }
             self.next_stats = Instant::now() + Duration::from_millis(150);
         }
         self.top(ctx);

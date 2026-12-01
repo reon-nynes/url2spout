@@ -57,6 +57,10 @@ impl Config {
         if !value.sources.iter().all(|s| ids.insert(s.id)) {
             return Err("Duplicate source IDs in settings.".into());
         }
+        value.defaults.viewport()?;
+        for source in &value.sources {
+            source.canvas.viewport()?;
+        }
         Ok(value)
     }
     pub fn save(&self, file: &Path) -> Result<(), String> {

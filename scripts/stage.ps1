@@ -1,4 +1,4 @@
-param([switch]$Release)
+param([switch]$Release, [switch]$Verification)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 Push-Location $root
@@ -25,19 +25,26 @@ try {
     cmake --build target/native --config Release --target url2spout receiver --parallel 6
     if ($LASTEXITCODE) {throw 'Native build failed'}
     $cargoArgs=@('build','--locked')
+    if ($Verification) {$cargoArgs+=@('--features','verification')}
+    $dest=if($Verification){'target/verification-app'}else{'dist'}
     $profile='debug'
     if ($Release) {$cargoArgs+='--release'; $profile='release'}
     cargo @cargoArgs
     if ($LASTEXITCODE) {throw 'Rust build failed'}
-    New-Item -Type Directory -Force dist | Out-Null
-    foreach ($item in Get-ChildItem "$cef/Release" -File | Where-Object { $_.Extension -notin '.lib','.exe' }) { Copy-Item $item.FullName dist }
-    Copy-Item "$cef/Resources/*" dist -Recurse -Force
-    Copy-Item "$cef/Release/bootstrap.exe" dist/url2spout.exe
-    Copy-Item target/native/Release/url2spout.dll, "target/$profile/url2spout_ui.dll" dist
-    Copy-Item "$cef/LICENSE.txt" dist/CEF-LICENSE.txt
-    Copy-Item "$cef/CREDITS.html" dist/CEF-CREDITS.html
-    Copy-Item "$deps/spout/LICENSE" dist/Spout-LICENSE.txt
-    if ($Release) {
+    New-Item -Type Directory -Force $dest | Out-Null
+    # Robocopy skips identical files and preserves the resource directory tree.
+    robocopy "$cef/Release" $dest /XF *.lib *.exe /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) {throw 'Could not copy Chromium binaries'}
+    robocopy "$cef/Resources" $dest /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) {throw 'Could not copy Chromium resources'}
+    $global:LASTEXITCODE=0
+    Copy-Item "$cef/Release/bootstrap.exe" "$dest/url2spout.exe"
+    Copy-Item target/native/Release/url2spout.dll, "target/$profile/url2spout_ui.dll" $dest
+    Copy-Item "$cef/LICENSE.txt" "$dest/CEF-LICENSE.txt"
+    Copy-Item "$cef/CREDITS.html" "$dest/CEF-CREDITS.html"
+    Copy-Item "$deps/spout/LICENSE" "$dest/Spout-LICENSE.txt"
+    Copy-Item README.md "$dest/README.md"
+    if ($Release -and !$Verification) {
         tar -caf target/url2spout-windows-x64.zip -C dist .
         if ($LASTEXITCODE) {throw 'ZIP creation failed'}
     }

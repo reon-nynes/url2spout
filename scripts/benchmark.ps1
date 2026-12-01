@@ -19,14 +19,23 @@ foreach ($path in 'GpuOverlay','PixelOverlay') {
         ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM "$profile/sources.json"
     $env:URL2SPOUT_PROFILE=$profile
     $env:URL2SPOUT_FRAME_MODE=$path
+    $env:URL2SPOUT_BENCHMARK='1'
     $p=Start-Process -FilePath $app -PassThru -WindowStyle Hidden
     try {
-        Start-Sleep -Seconds 4
+        $warm=[Diagnostics.Stopwatch]::StartNew()
+        do {
+            Start-Sleep -Milliseconds 250
+            $samples=if(Test-Path "$profile/metrics.tsv"){Get-Content "$profile/metrics.tsv" -Tail $count}
+        } while ((!$samples -or [long](@($samples)[-1].Split([char]9)[2]) -lt 25) -and !$p.HasExited -and $warm.Elapsed.TotalSeconds -lt 30)
+        if (!$samples){throw 'No application samples during warm-up'}
+        Start-Sleep -Seconds 2
         if ($p.HasExited) {throw "App exited $($p.ExitCode)"}
         $known=@($p.Id); $tree=Get-CimInstance Win32_Process -Filter "Name='url2spout.exe'"
         for($i=0;$i -lt 4;$i++){ $known=@($known + @($tree | Where-Object {$_.ParentProcessId -in $known} | ForEach-Object ProcessId) | Select-Object -Unique) }
         $before=@(Get-Process -Id $known -ErrorAction SilentlyContinue)
         $cpu0=($before | Measure-Object CPU -Sum).Sum
+        $first=@{}
+        foreach ($row in Get-Content "$profile/metrics.tsv"){ $v=$row.Split([char]9); $first[$v[1]]=$v }
         $sw=[Diagnostics.Stopwatch]::StartNew()
         $probes=@(foreach($id in 1..$count) {
             Start-Process $probe -ArgumentList "Bench-$PID-$id",$Seconds -WindowStyle Hidden -PassThru -RedirectStandardOutput "$profile/probe-$id.json"
@@ -37,14 +46,20 @@ foreach ($path in 'GpuOverlay','PixelOverlay') {
         $cores=($cpu1-$cpu0)/$sw.Elapsed.TotalSeconds
         foreach($id in 1..$count){
             $obs=Get-Content -Raw "$profile/probe-$id.json" | ConvertFrom-Json
+            $f=$first["$id"]; $z=@(Get-Content "$profile/metrics.tsv" | Where-Object {($_.Split([char]9))[1] -eq "$id"})[-1].Split([char]9)
+            $actual=if($z[3] -eq '1'){'GpuOverlay'}else{'PixelOverlay'}
+            if ($path -ne $actual){throw "Unexpected renderer path: $actual"}
+            $reads=[long]$z[4]-[long]$f[4]
+            if (($preview -and $reads -lt 1) -or (!$preview -and $reads -gt 0)){throw "Unexpected preview copy count: $reads"}
+            $fps=1000.0*([long]$z[2]-[long]$f[2])/([long]$z[0]-[long]$f[0])
             $results += [pscustomobject]@{mode=$path;sources=$count;preview=$preview;source=$id;width=$obs.width;height=$obs.height;
-                target_fps=30;sender_fps=[math]::Round($obs.sent/$Seconds,2);received=$obs.received;seconds=$Seconds;
+                target_fps=30;sender_fps=[math]::Round($fps,2);received=$obs.received;preview_copies=$reads;seconds=$Seconds;
                 cpu_core_equivalents=[math]::Round($cores,3);working_set_mib=[math]::Round(($after|Measure-Object WorkingSet64 -Sum).Sum/1MB,1)}
         }
         $results | Export-Csv $report -NoTypeInformation
     } finally {
         if (!$p.HasExited){$null=$p.CloseMainWindow();if(!$p.WaitForExit(6000)){$p.Kill()}}
-        Remove-Item Env:URL2SPOUT_PROFILE,Env:URL2SPOUT_FRAME_MODE -ErrorAction SilentlyContinue
+        Remove-Item Env:URL2SPOUT_PROFILE,Env:URL2SPOUT_FRAME_MODE,Env:URL2SPOUT_BENCHMARK -ErrorAction SilentlyContinue
     }
   }
  }

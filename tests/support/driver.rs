@@ -1,0 +1,166 @@
+use crate::{
+    config::Config,
+    native::Api,
+    runtime::Runtime,
+    source::{Canvas, Source},
+};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+
+fn wait(label: &str, mut check: impl FnMut() -> bool) -> Result<(), String> {
+    let until = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < until {
+        if check() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(35));
+    }
+    Err(format!("Timed out: {label}"))
+}
+fn color(api: &Api, id: u64, expected: [u8; 4]) -> Result<(), String> {
+    wait("expected page color", || {
+        api.thumbnail(id, 1, 1).is_some_and(|data| data == expected)
+    })
+}
+fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Result<(), String> {
+    let mut runtime = Runtime {
+        api,
+        active: BTreeMap::new(),
+    };
+    let mut a = Source::new(1, file, Canvas::default());
+    a.name = std::env::var("URL2SPOUT_TEST_NAME").map_err(|e| e.to_string())?;
+    std::fs::write(profile.join("step"), "opening first source").map_err(|e| e.to_string())?;
+    runtime.start(&a, true)?;
+    std::fs::write(profile.join("step"), "waiting for first paint").map_err(|e| e.to_string())?;
+    wait("first moving local frame", || api.snapshot(1).frames >= 3)?;
+    if kind == "Lifecycle" {
+        let mut b = Source::new(
+            2,
+            &format!("{}/counter", std::env::var("URL2SPOUT_ORIGIN").unwrap()),
+            Canvas::default(),
+        );
+        b.name = a.name.clone();
+        runtime.start(&b, true)?;
+        wait("second source", || api.snapshot(2).frames >= 3)?;
+        if api.snapshot(1).name() == api.snapshot(2).name() {
+            return Err("Duplicate active sender name".into());
+        }
+        runtime.pause_all();
+        let frozen = api.snapshot(1).frames;
+        a.css = "html,body{background:lime!important} i,b,em,output{display:none}".into();
+        api.css(&a, true);
+        thread::sleep(Duration::from_millis(400));
+        let frozen_color=api.thumbnail(1,1,1);
+        let mutex_name=std::ffi::CString::new(format!("{}_SpoutAccessMutex",api.snapshot(1).name())).unwrap();
+        #[link(name="kernel32")]
+        extern "system" {
+            fn OpenMutexA(access:u32,inherit:i32,name:*const i8)->isize;
+            fn WaitForSingleObject(object:isize,timeout:u32)->u32;
+            fn ReleaseMutex(object:isize)->i32;
+            fn CloseHandle(object:isize)->i32;
+        }
+        let mutex=unsafe{OpenMutexA(0x100001,0,mutex_name.as_ptr())};
+        if mutex==0 || unsafe{WaitForSingleObject(mutex,1000)}!=0{return Err("Could not hold receiver mutex".into());}
+        if api.snapshot(1).frames != frozen {
+            return Err("Published while paused".into());
+        }
+        runtime.stop(2);
+        runtime.pause_all();
+        let during_contention=api.snapshot(1).frames;
+        unsafe{ReleaseMutex(mutex);CloseHandle(mutex);}
+        if during_contention!=frozen{return Err("A skipped send was counted during receiver contention".into());}
+        if frozen_color!=Some(vec![0,0,0,0]){return Err("Pause preview lost the last published pixels".into());}
+        color(api,1,[0,255,0,255])?;
+        std::fs::write(profile.join("check-green"),"").map_err(|e|e.to_string())?;
+        wait("receiver observed static green frame",||profile.join("green-ok").exists())?;
+        wait("resume retained static frame", || {
+            api.snapshot(1).frames > frozen
+        })?;
+        let mut resized = a.clone();
+        resized.canvas.width = 721;
+        resized.canvas.height = 1279;
+        resized.canvas.scale = 1.5;
+        runtime.apply(&a, &resized, true)?;
+        resized.css="html,body{background:red!important}@media(min-width:480px) and (max-width:482px){html,body{background:blue!important}}".into();
+        api.css(&resized, true);
+        color(api, 1, [0, 0, 255, 255])?;
+        (api.reload)(1);
+        color(api, 1, [0, 0, 255, 255])?;
+        runtime.stop(1);
+        runtime.start(&resized, true)?;
+        wait("sender name released after Stop", || {
+            api.snapshot(1).frames > 0 && api.snapshot(1).name() == a.name
+        })?;
+        runtime.stop(1);
+        a.css.clear();
+        runtime.start(&a, true)?;
+        wait("restarted output", || api.snapshot(1).frames > 0)?;
+    } else if kind == "Profile" || kind == "PersistedProfile" {
+        let origin = std::env::var("URL2SPOUT_ORIGIN").unwrap();
+        let mut b = Source::new(
+            2,
+            &format!(
+                "{origin}/{}",
+                if kind == "Profile" { "seed" } else { "check" }
+            ),
+            Canvas::default(),
+        );
+        runtime.start(&b, true)?;
+        color(api, 2, [0, 255, 0, 255])?;
+        if kind == "Profile" {
+            b.id = 3;
+            b.name = "Profile duplicate".into();
+            b.address = format!("{origin}/check");
+            runtime.start(&b, true)?;
+            color(api, 3, [0, 255, 0, 255])?;
+            let count = || {
+                std::fs::read_to_string(profile.join("asset-count"))
+                    .ok()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(0)
+            };
+            let before = count();
+            if (api.clear_cache)() == 0 {
+                return Err("Cache clear timed out".into());
+            }
+            // A normal navigation requests the cached resource again only if eviction succeeded.
+            runtime.stop(3);
+            runtime.start(&b, true)?;
+            wait("asset refetched after cache clear", || count() > before)?;
+            color(api, 3, [0, 255, 0, 255])?;
+        }
+    }
+    std::fs::write(profile.join("ready"), kind).map_err(|e| e.to_string())?;
+    let until = Instant::now() + Duration::from_secs(50);
+    while Instant::now() < until && !profile.join("quit").exists() {
+        let state = api.snapshot(1);
+        std::fs::write(
+            profile.join("sender-status.txt"),
+            format!(
+                "path={} frames={} name={} error={}",
+                state.path,
+                state.frames,
+                state.name(),
+                state.error()
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+        thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+pub fn run(api: &'static Api, file: &str) -> i32 {
+    let dir = Config::path().parent().unwrap().to_owned();
+    let kind = std::env::var("URL2SPOUT_CASE").unwrap_or_default();
+    match scenarios(api, file, &dir, &kind) {
+        Ok(()) => 0,
+        Err(e) => {
+            let _ = std::fs::write(dir.join("failure"), e);
+            1
+        }
+    }
+}

@@ -11,10 +11,24 @@ int main(int argc, char **argv) {
   receiver.SetReceiverName(argv[1]);
   if (!receiver.OpenDirectX11())
     return 3;
+  if (argc == 3 && std::string(argv[2])=="green") {
+    std::vector<unsigned char> bytes(1920*1080*4);
+    auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(std::chrono::steady_clock::now()<limit){
+      if(receiver.ReceiveImage(bytes.data(),1920,1080,false,false) && !receiver.IsUpdated()){
+        auto* p=bytes.data()+4*(540*1920+960);
+        if(p[0]==0 && p[1]==255 && p[2]==0 && p[3]==255) return 0;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    return 7;
+  }
   if (argc == 3) {
     const int seconds = std::stoi(argv[2]);
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-    while (!receiver.ReceiveTexture() || receiver.GetSenderWidth() == 0) {
+    std::vector<unsigned char> samples(1920 * 1080 * 4);
+    while (!receiver.ReceiveImage(samples.data(), 1920, 1080, false, false) ||
+           receiver.GetSenderWidth() == 0) {
       receiver.IsUpdated();
       if (std::chrono::steady_clock::now() >= deadline)
         return 4;
@@ -23,13 +37,16 @@ int main(int argc, char **argv) {
     receiver.IsUpdated();
     auto start = std::chrono::steady_clock::now();
     long initial = receiver.GetSenderFrame(), observed = 0;
+    int last = -1;
     while (std::chrono::steady_clock::now() - start <
            std::chrono::seconds(seconds)) {
-      if (!receiver.ReceiveTexture())
+      if (!receiver.ReceiveImage(samples.data(), 1920, 1080, false, false))
         return 5;
       receiver.IsUpdated();
-      if (receiver.IsFrameNew())
+      int marker = samples[4 * (1920 * 4 + 68)];
+      if (last >= 0 && marker != last)
         ++observed;
+      last = marker;
       std::this_thread::sleep_for(std::chrono::milliseconds(4));
     }
     std::printf("{\"name\":\"%s\",\"width\":%u,\"height\":%u,\"sent\":%ld,"

@@ -23,3 +23,34 @@ fn unknown_version_is_rejected() {
     std::fs::write(&file, r#"{"version":99}"#).unwrap();
     assert!(Config::load(&file).is_err());
 }
+
+#[test]
+fn interrupted_replace_keeps_last_complete_settings() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sources.json");
+    let mut original = Config::default();
+    original.add("http://localhost", Canvas::default());
+    original.save(&path).unwrap();
+    let guard = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    let mut edited = original.clone();
+    edited.sources.clear();
+    assert!(edited.save(&path).is_err());
+    drop(guard);
+    assert_eq!(Config::load(&path).unwrap().sources.len(), 1);
+}
+
+#[test]
+fn invalid_saved_canvas_is_rejected_before_preview_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sources.json");
+    let mut c = Config::default();
+    c.add("http://localhost", Canvas::default());
+    c.sources[0].canvas.width = 0;
+    c.save(&path).unwrap();
+    assert!(Config::load(&path).is_err());
+}

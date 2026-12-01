@@ -1,1 +1,1 @@
-<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="overlay.css"><i></i><b></b><em></em><output></output><script>let n=0;function draw(){document.querySelector("output").style.background=n++%2?"white":"black";requestAnimationFrame(draw)}draw()</script>
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="overlay.css"><i></i><b></b><em></em><output></output><script>let n=0;function draw(){document.querySelector("output").style.background="rgb("+((n++*13)%256)+" "+(n%256)+" "+(n%256)+")";requestAnimationFrame(draw)}draw()</script>

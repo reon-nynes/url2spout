@@ -1,5 +1,8 @@
 #pragma once
 #include "SpoutDX.h"
+// Spout includes windowsx.h. Its window traversal macros collide with CEF DOM methods.
+#undef GetFirstChild
+#undef GetNextSibling
 #include <cstdint>
 #include <d3d11_1.h>
 #include <string>

@@ -38,7 +38,8 @@ std::atomic<int> open_browsers{0};
 class Page final : public CefClient,
                    public CefRenderHandler,
                    public CefLifeSpanHandler,
-                   public CefLoadHandler {
+                   public CefLoadHandler,
+                   public CefRequestHandler {
 public:
   explicit Page(const Options &o)
       : url(o.url), script(o.style_script), width(o.width), height(o.height),
@@ -95,6 +96,23 @@ public:
   CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
   CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
   CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
+  CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
+  void OnRenderProcessTerminated(CefRefPtr<CefBrowser> b, TerminationStatus,
+                                 int code, const CefString &) override {
+    if (!stopping && browser && b->IsSame(browser)) {
+      load_failed = true;
+      error = "Chromium renderer exited (" + std::to_string(code) +
+              "). Reload this source.";
+    }
+  }
+  bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int,
+                     const CefString &, const CefString &,
+                     WindowOpenDisposition, bool, const CefPopupFeatures &,
+                     CefWindowInfo &, CefRefPtr<CefClient> &,
+                     CefBrowserSettings &, CefRefPtr<CefDictionaryValue> &,
+                     bool *) override {
+    return true;
+  }
   void OnAfterCreated(CefRefPtr<CefBrowser> b) override {
     browser = b;
     ++open_browsers;
@@ -117,7 +135,7 @@ public:
   }
   void OnLoadEnd(CefRefPtr<CefBrowser> b, CefRefPtr<CefFrame> f,
                  int http) override {
-    if (!f->IsMain() || stopping || !b->IsSame(browser))
+    if (!f->IsMain() || stopping || !browser || !b->IsSame(browser))
       return;
     load_failed = http >= 400;
     if (load_failed)
@@ -163,6 +181,8 @@ public:
   }
   void OnPaint(CefRefPtr<CefBrowser> b, PaintElementType t, const RectList &,
                const void *data, int w, int h) override {
+    if (!matches_view(w, h))
+      return;
     paint(b, t, [&] {
       graphics.pixels(data, w, h);
       pixel = true;
@@ -171,10 +191,18 @@ public:
   void OnAcceleratedPaint(CefRefPtr<CefBrowser> b, PaintElementType t,
                           const RectList &,
                           const CefAcceleratedPaintInfo &info) override {
+    if (!matches_view(info.extra.visible_rect.width,
+                      info.extra.visible_rect.height))
+      return;
     paint(b, t, [&] {
       graphics.gpu(info.shared_texture_handle, info.extra.visible_rect.width,
                    info.extra.visible_rect.height);
     });
+  }
+  bool matches_view(int w, int h) const {
+    // Chromium rounds logical viewport dimensions before multiplying by DPR.
+    return w > 0 && h > 0 && std::abs(double(w) - width) <= std::ceil(scale) &&
+           std::abs(double(h) - height) <= std::ceil(scale);
   }
   void info(Stats &s) {
     s = {};
