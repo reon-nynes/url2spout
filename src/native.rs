@@ -1,0 +1,95 @@
+use crate::source::Source;
+use std::ffi::{c_char, CStr, CString};
+#[repr(C)]
+pub(crate) struct Options {
+    url: *const c_char,
+    name: *const c_char,
+    style_script: *const c_char,
+    width: u32,
+    height: u32,
+    fps: u32,
+    scale: f32,
+    pixel: i32,
+}
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Stats {
+    pub frames: u64,
+    pub path: i32,
+    pub failed: i32,
+    name: [c_char; 256],
+    error: [c_char; 512],
+}
+impl Default for Stats {
+    fn default() -> Self {
+        Self {
+            frames: 0,
+            path: 0,
+            failed: 0,
+            name: [0; 256],
+            error: [0; 512],
+        }
+    }
+}
+impl Stats {
+    pub fn name(&self) -> String {
+        unsafe { CStr::from_ptr(self.name.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
+    }
+    pub fn error(&self) -> String {
+        unsafe { CStr::from_ptr(self.error.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+#[repr(C)]
+pub struct Api {
+    open: extern "C" fn(u64, *const Options, *mut Stats) -> i32,
+    pub close: extern "C" fn(u64),
+    pub pause: extern "C" fn(u64, i32),
+    pub reload: extern "C" fn(u64),
+    style: extern "C" fn(u64, *const c_char),
+    pub resize: extern "C" fn(u64, u32, u32, u32, f32),
+    stats: extern "C" fn(u64, *mut Stats),
+    preview: extern "C" fn(u64, u32, u32, *mut u8) -> i32,
+    pub clear_cache: extern "C" fn() -> i32,
+}
+impl Api {
+    pub fn start(&self, s: &Source, transparent: bool) -> Result<Stats, String> {
+        s.validate()?;
+        let url = CString::new(s.location()?).map_err(|_| "Invalid address")?;
+        let name = CString::new(s.name.trim()).map_err(|_| "Invalid sender name")?;
+        let style = CString::new(s.style_script(transparent)).map_err(|_| "Invalid CSS")?;
+        let c = s.canvas;
+        let pixel = std::env::var("URL2SPOUT_FRAME_MODE").as_deref() == Ok("PixelOverlay");
+        let options = Options {
+            url: url.as_ptr(),
+            name: name.as_ptr(),
+            style_script: style.as_ptr(),
+            width: c.width,
+            height: c.height,
+            fps: c.fps,
+            scale: c.scale,
+            pixel: pixel.into(),
+        };
+        let mut stats = Stats::default();
+        if (self.open)(s.id, &options, &mut stats) == 0 {
+            return Err(stats.error());
+        }
+        Ok(stats)
+    }
+    pub fn snapshot(&self, id: u64) -> Stats {
+        let mut stats = Stats::default();
+        (self.stats)(id, &mut stats);
+        stats
+    }
+    pub fn css(&self, s: &Source, transparent: bool) {
+        let css = CString::new(s.style_script(transparent)).unwrap();
+        (self.style)(s.id, css.as_ptr());
+    }
+    pub fn thumbnail(&self, id: u64, w: u32, h: u32) -> Option<Vec<u8>> {
+        let mut bytes = vec![0; (w * h * 4) as usize];
+        ((self.preview)(id, w, h, bytes.as_mut_ptr()) != 0).then_some(bytes)
+    }
+}

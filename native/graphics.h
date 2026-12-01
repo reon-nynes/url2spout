@@ -1,0 +1,34 @@
+#pragma once
+#include "SpoutDX.h"
+#include <cstdint>
+#include <d3d11_1.h>
+#include <string>
+#include <vector>
+#include <wrl/client.h>
+
+using Microsoft::WRL::ComPtr;
+class Graphics {
+public:
+  explicit Graphics(const std::string &name);
+  void gpu(HANDLE handle, unsigned width, unsigned height);
+  void pixels(const void *data, unsigned width, unsigned height);
+  void publish(unsigned width, unsigned height);
+  int preview(unsigned width, unsigned height, uint8_t *rgba);
+  void stop() { sender.ReleaseSender(); }
+  std::string registered_name() { return sender.GetName(); }
+
+private:
+  std::string requested_name;
+  void use_device(ID3D11Device *selected);
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> context;
+  ComPtr<ID3D11Texture2D> frame, output, thumbnail, staging;
+  ComPtr<ID3D11Query> completed;
+  ComPtr<ID3D11VertexShader> vertex;
+  ComPtr<ID3D11PixelShader> pixel;
+  ComPtr<ID3D11SamplerState> sampler;
+  spoutDX sender;
+  void texture(ComPtr<ID3D11Texture2D> &target, unsigned w, unsigned h,
+               DXGI_FORMAT format, bool readback = false);
+  void scale(ID3D11Texture2D *src, ID3D11Texture2D *dst);
+};

@@ -1,0 +1,306 @@
+#include "bridge.h"
+
+#include "graphics.h"
+#include "include/cef_browser.h"
+#include "include/cef_client.h"
+#include "include/cef_request_context.h"
+#include "include/cef_task.h"
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <functional>
+#include <future>
+#include <map>
+#include <memory>
+#include <thread>
+
+namespace {
+class Action final : public CefTask {
+public:
+  explicit Action(std::function<void()> fn) : fn_(std::move(fn)) {}
+  void Execute() override { fn_(); }
+
+private:
+  std::function<void()> fn_;
+  IMPLEMENT_REFCOUNTING(Action);
+};
+template <typename F> auto on_ui(F fn) -> decltype(fn()) {
+  auto task =
+      std::make_shared<std::packaged_task<decltype(fn())()>>(std::move(fn));
+  auto result = task->get_future();
+  if (CefCurrentlyOn(TID_UI))
+    (*task)();
+  else if (!CefPostTask(TID_UI, new Action([task] { (*task)(); })))
+    throw std::runtime_error("CEF UI thread unavailable");
+  return result.get();
+}
+std::atomic<int> open_browsers{0};
+class Page final : public CefClient,
+                   public CefRenderHandler,
+                   public CefLifeSpanHandler,
+                   public CefLoadHandler {
+public:
+  explicit Page(const Options &o)
+      : url(o.url), script(o.style_script), width(o.width), height(o.height),
+        fps(o.fps), scale(o.scale), pixel(o.pixel != 0), graphics(o.name) {}
+  CefRefPtr<CefBrowser> browser;
+  std::string url, script, error;
+  unsigned width, height, fps;
+  float scale;
+  bool pixel, paused = false, stopping = false, received = false,
+              fallback_pending = false, load_failed = false;
+  uint64_t frames = 0;
+  Graphics graphics;
+  void start() {
+    CefWindowInfo window;
+    window.SetAsWindowless(nullptr);
+    window.shared_texture_enabled = !pixel;
+    CefBrowserSettings settings;
+    settings.windowless_frame_rate = fps;
+    settings.background_color = 0;
+    if (!CefBrowserHost::CreateBrowserSync(window, this, url, settings, nullptr,
+                                           nullptr))
+      throw std::runtime_error("Chromium rejected offscreen browser creation");
+  }
+  void publish() {
+    graphics.publish(width, height);
+    ++frames;
+  }
+  void fallback(CefRefPtr<CefBrowser> original, std::string reason) {
+    if (pixel || fallback_pending || stopping)
+      return;
+    fallback_pending = true;
+    CefRefPtr<Page> self(this);
+    CefPostTask(TID_UI, new Action([self, original, reason] {
+                  if (self->stopping || !self->browser ||
+                      !original->IsSame(self->browser))
+                    return;
+                  self->pixel = true;
+                  self->received = false;
+                  self->fallback_pending = false;
+                  self->error = reason;
+                  original->GetHost()->CloseBrowser(true);
+                  try {
+                    self->start();
+                  } catch (const std::exception &e) {
+                    self->error = e.what();
+                    self->load_failed = true;
+                  }
+                }));
+  }
+  void apply_style() {
+    if (browser && browser->GetMainFrame())
+      browser->GetMainFrame()->ExecuteJavaScript(script, "about:blank", 0);
+  }
+  CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
+  CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
+  CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
+  void OnAfterCreated(CefRefPtr<CefBrowser> b) override {
+    browser = b;
+    ++open_browsers;
+  }
+  void OnBeforeClose(CefRefPtr<CefBrowser> b) override {
+    if (browser && b->IsSame(browser))
+      browser = nullptr;
+    --open_browsers;
+  }
+  void GetViewRect(CefRefPtr<CefBrowser>, CefRect &rect) override {
+    rect = CefRect(0, 0, std::max(1, (int)std::round(width / scale)),
+                   std::max(1, (int)std::round(height / scale)));
+  }
+  bool GetScreenInfo(CefRefPtr<CefBrowser> b, CefScreenInfo &info) override {
+    info.device_scale_factor = scale;
+    CefRect rect;
+    GetViewRect(b, rect);
+    info.rect = info.available_rect = rect;
+    return true;
+  }
+  void OnLoadEnd(CefRefPtr<CefBrowser> b, CefRefPtr<CefFrame> f,
+                 int http) override {
+    if (!f->IsMain() || stopping || !b->IsSame(browser))
+      return;
+    load_failed = http >= 400;
+    if (load_failed)
+      error = "Page returned HTTP " + std::to_string(http);
+    apply_style();
+    b->GetHost()->Invalidate(PET_VIEW);
+    if (!pixel && !load_failed) {
+      CefRefPtr<Page> self(this);
+      CefPostDelayedTask(TID_UI, new Action([self, b] {
+                           if (!self->stopping && !self->received &&
+                               self->browser && b->IsSame(self->browser))
+                             self->fallback(b, "Accelerated paint unavailable");
+                         }),
+                         3000);
+    }
+  }
+  void OnLoadError(CefRefPtr<CefBrowser> b, CefRefPtr<CefFrame> f,
+                   ErrorCode code, const CefString &,
+                   const CefString &) override {
+    if (!stopping && browser && b->IsSame(browser) && f->IsMain() &&
+        code != ERR_ABORTED) {
+      load_failed = true;
+      error = "Page load failed (" + std::to_string(code) + ")";
+    }
+  }
+  template <typename F>
+  void paint(CefRefPtr<CefBrowser> b, PaintElementType type, F copy) {
+    if (stopping || !browser || !b->IsSame(browser) || type != PET_VIEW ||
+        fallback_pending)
+      return;
+    try {
+      copy();
+      received = true;
+      if (!paused)
+        publish();
+    } catch (const std::exception &e) {
+      error = e.what();
+      if (!pixel)
+        fallback(b, error);
+      else
+        load_failed = true;
+    }
+  }
+  void OnPaint(CefRefPtr<CefBrowser> b, PaintElementType t, const RectList &,
+               const void *data, int w, int h) override {
+    paint(b, t, [&] {
+      graphics.pixels(data, w, h);
+      pixel = true;
+    });
+  }
+  void OnAcceleratedPaint(CefRefPtr<CefBrowser> b, PaintElementType t,
+                          const RectList &,
+                          const CefAcceleratedPaintInfo &info) override {
+    paint(b, t, [&] {
+      graphics.gpu(info.shared_texture_handle, info.extra.visible_rect.width,
+                   info.extra.visible_rect.height);
+    });
+  }
+  void info(Stats &s) {
+    s = {};
+    s.frames = frames;
+    s.path = pixel ? 2 : 1;
+    s.failed = load_failed;
+    strncpy_s(s.name, graphics.registered_name().c_str(), _TRUNCATE);
+    strncpy_s(s.error, error.c_str(), _TRUNCATE);
+  }
+
+private:
+  IMPLEMENT_REFCOUNTING(Page);
+};
+std::map<uint64_t, CefRefPtr<Page>> pages;
+int open(uint64_t id, const Options *options, Stats *out) {
+  try {
+    on_ui([&] {
+      if (pages.count(id))
+        throw std::runtime_error("Source already active");
+      CefRefPtr<Page> p = new Page(*options);
+      p->start();
+      pages[id] = p;
+      p->info(*out);
+    });
+    return 1;
+  } catch (const std::exception &e) {
+    strncpy_s(out->error, e.what(), _TRUNCATE);
+    return 0;
+  }
+}
+void stop(Page &p) {
+  p.stopping = true;
+  p.graphics.stop();
+  if (p.browser)
+    p.browser->GetHost()->CloseBrowser(true);
+}
+void close(uint64_t id) {
+  on_ui([=] {
+    auto it = pages.find(id);
+    if (it != pages.end()) {
+      stop(*it->second);
+      pages.erase(it);
+    }
+  });
+}
+void pause(uint64_t id, int value) {
+  on_ui([=] {
+    auto p = pages.at(id);
+    p->paused = value != 0;
+    if (!value && p->received) {
+      try {
+        p->publish();
+      } catch (const std::exception &e) {
+        p->error = e.what();
+        p->load_failed = true;
+      }
+    }
+  });
+}
+void reload(uint64_t id) {
+  on_ui([=] {
+    auto p = pages.at(id);
+    if (p->browser) {
+      p->error.clear();
+      p->load_failed = false;
+      p->browser->ReloadIgnoreCache();
+    }
+  });
+}
+void style(uint64_t id, const char *js) {
+  on_ui([=] {
+    auto p = pages.at(id);
+    p->script = js;
+    p->apply_style();
+  });
+}
+void resize(uint64_t id, unsigned w, unsigned h, unsigned fps, float scale) {
+  on_ui([=] {
+    auto p = pages.at(id);
+    p->width = w;
+    p->height = h;
+    p->fps = fps;
+    p->scale = scale;
+    if (p->browser) {
+      auto host = p->browser->GetHost();
+      host->SetWindowlessFrameRate(fps);
+      host->NotifyScreenInfoChanged();
+      host->WasResized();
+      host->Invalidate(PET_VIEW);
+    }
+  });
+}
+void stats(uint64_t id, Stats *out) {
+  on_ui([=] { pages.at(id)->info(*out); });
+}
+int preview(uint64_t id, unsigned w, unsigned h, uint8_t *out) {
+  try {
+    return on_ui([=] { return pages.at(id)->graphics.preview(w, h, out); });
+  } catch (const std::exception &) {
+    return 0;
+  }
+}
+class CacheDone final : public CefCompletionCallback {
+public:
+  std::promise<void> promise;
+  void OnComplete() override { promise.set_value(); }
+
+private:
+  IMPLEMENT_REFCOUNTING(CacheDone);
+};
+int clear_cache() {
+  CefRefPtr<CacheDone> done = new CacheDone;
+  auto result = done->promise.get_future();
+  on_ui(
+      [done] { CefRequestContext::GetGlobalContext()->ClearHttpCache(done); });
+  return result.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+}
+} // namespace
+const Api browser_api = {open,   close, pause,   reload,     style,
+                         resize, stats, preview, clear_cache};
+void close_all_browsers() {
+  on_ui([] {
+    for (auto &item : pages)
+      stop(*item.second);
+    pages.clear();
+  });
+  while (open_browsers.load() > 0)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+}
