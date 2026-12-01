@@ -116,6 +116,13 @@ void Graphics::pixels(const void *data, unsigned w, unsigned h) {
   texture(frame, w, h, DXGI_FORMAT_B8G8R8A8_UNORM);
   context->UpdateSubresource(frame.Get(), 0, nullptr, data, w * 4, 0);
 }
+// The Windows capture frame pool uses this Graphics instance's D3D11 device.
+void Graphics::capture(ID3D11Texture2D *source) {
+  D3D11_TEXTURE2D_DESC desc{};
+  source->GetDesc(&desc);
+  texture(frame, desc.Width, desc.Height, desc.Format);
+  context->CopyResource(frame.Get(), source);
+}
 void Graphics::scale(ID3D11Texture2D *src, ID3D11Texture2D *dst) {
   if (!vertex) {
     static const char shader[] = R"(
