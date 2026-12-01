@@ -22,13 +22,15 @@ try {
     if ($LASTEXITCODE) {throw 'Pinned Spout SDK unavailable'}
     cmake -S native -B target/native -G 'Visual Studio 17 2022' -A x64
     if ($LASTEXITCODE) {throw 'CMake configuration failed'}
-    cmake --build target/native --config Release --target url2spout receiver --parallel 6
+    $targets=@('url2spout')
+    if($Verification){$targets+='receiver'}
+    cmake --build target/native --config Release --target @targets --parallel 6
     if ($LASTEXITCODE) {throw 'Native build failed'}
     $cargoArgs=@('build','--locked')
     if ($Verification) {$cargoArgs+=@('--features','verification')}
     $dest=if($Verification){'target/verification-app'}else{'dist'}
-    $profile='debug'
-    if ($Release) {$cargoArgs+='--release'; $profile='release'}
+    $cargoProfile='debug'
+    if ($Release) {$cargoArgs+='--release'; $cargoProfile='release'}
     cargo @cargoArgs
     if ($LASTEXITCODE) {throw 'Rust build failed'}
     New-Item -Type Directory -Force $dest | Out-Null
@@ -39,7 +41,7 @@ try {
     if ($LASTEXITCODE -ge 8) {throw 'Could not copy Chromium resources'}
     $global:LASTEXITCODE=0
     Copy-Item "$cef/Release/bootstrap.exe" "$dest/url2spout.exe"
-    Copy-Item target/native/Release/url2spout.dll, "target/$profile/url2spout_ui.dll" $dest
+    Copy-Item target/native/Release/url2spout.dll, "target/$cargoProfile/url2spout_ui.dll" $dest
     Copy-Item "$cef/LICENSE.txt" "$dest/CEF-LICENSE.txt"
     Copy-Item "$cef/CREDITS.html" "$dest/CEF-CREDITS.html"
     Copy-Item "$deps/spout/LICENSE" "$dest/Spout-LICENSE.txt"

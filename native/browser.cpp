@@ -50,6 +50,7 @@ public:
   float scale;
   bool pixel, paused = false, stopping = false, received = false,
               fallback_pending = false, load_failed = false;
+  bool retry_scheduled = false;
   uint64_t frames = 0;
   Graphics graphics;
   void start() {
@@ -64,8 +65,24 @@ public:
       throw std::runtime_error("Chromium rejected offscreen browser creation");
   }
   void publish() {
-    graphics.publish(width, height);
-    ++frames;
+    if (retry_scheduled || stopping || paused || !received)
+      return;
+    if (graphics.publish(width, height)) {
+      ++frames;
+      return;
+    }
+    retry_scheduled = true;
+    CefRefPtr<Page> self(this);
+    CefPostDelayedTask(TID_UI, new Action([self] {
+                         self->retry_scheduled = false;
+                         try {
+                           self->publish();
+                         } catch (const std::exception &e) {
+                           self->error = e.what();
+                           self->load_failed = true;
+                         }
+                       }),
+                       std::max(1u, 1000u / fps));
   }
   void fallback(CefRefPtr<CefBrowser> original, std::string reason) {
     if (pixel || fallback_pending || stopping)
@@ -107,7 +124,7 @@ public:
   }
   bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int,
                      const CefString &, const CefString &,
-                     WindowOpenDisposition, bool, const CefPopupFeatures &,
+                     CefLifeSpanHandler::WindowOpenDisposition, bool, const CefPopupFeatures &,
                      CefWindowInfo &, CefRefPtr<CefClient> &,
                      CefBrowserSettings &, CefRefPtr<CefDictionaryValue> &,
                      bool *) override {
@@ -201,8 +218,12 @@ public:
   }
   bool matches_view(int w, int h) const {
     // Chromium rounds logical viewport dimensions before multiplying by DPR.
-    return w > 0 && h > 0 && std::abs(double(w) - width) <= std::ceil(scale) &&
-           std::abs(double(h) - height) <= std::ceil(scale);
+    auto matches = [this](unsigned target, int actual) {
+      double extent = std::max(1.0, std::round(double(target) / scale)) * scale;
+      return actual > 0 &&
+             (actual == std::floor(extent) || actual == std::ceil(extent));
+    };
+    return matches(width, w) && matches(height, h);
   }
   void info(Stats &s) {
     s = {};
@@ -282,6 +303,8 @@ void style(uint64_t id, const char *js) {
 void resize(uint64_t id, unsigned w, unsigned h, unsigned fps, float scale) {
   on_ui([=] {
     auto p = pages.at(id);
+    if (p->width != w || p->height != h || p->scale != scale)
+      p->received = false;
     p->width = w;
     p->height = h;
     p->fps = fps;

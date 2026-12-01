@@ -167,9 +167,24 @@ void Graphics::scale(ID3D11Texture2D *src, ID3D11Texture2D *dst) {
   context->PSSetShaderResources(0, 1, &empty);
   context->OMSetRenderTargets(0, nullptr, nullptr);
 }
-void Graphics::publish(unsigned w, unsigned h) {
+// SpoutDX::SendTexture also returns true when the receiver owns the texture.
+bool Sender::try_send(ID3D11Texture2D *image) {
+  D3D11_TEXTURE2D_DESC desc{};
+  image->GetDesc(&desc);
+  if (!CheckSender(desc.Width, desc.Height, desc.Format))
+    throw std::runtime_error("Spout could not register or resize the sender");
+  if (!frame.CheckTextureAccess(m_pSharedTexture))
+    return false;
+  m_pImmediateContext->CopyResource(m_pSharedTexture, image);
+  m_pImmediateContext->Flush();
+  frame.SetNewFrame();
+  frame.AllowTextureAccess(m_pSharedTexture);
+  check(m_pd3dDevice->GetDeviceRemovedReason(), "Publish on sender adapter");
+  return true;
+}
+bool Graphics::publish(unsigned w, unsigned h) {
   if (!frame)
-    return;
+    return false;
   D3D11_TEXTURE2D_DESC desc{};
   frame->GetDesc(&desc);
   auto *result = frame.Get();
@@ -179,14 +194,14 @@ void Graphics::publish(unsigned w, unsigned h) {
     scale(frame.Get(), output.Get());
     result = output.Get();
   }
-  if (!sender.SendTexture(result))
-    throw std::runtime_error("Spout texture publication failed");
+  return sender.try_send(result);
 }
 int Graphics::preview(unsigned w, unsigned h, uint8_t *rgba) {
-  if (!frame || !w || !h || w > 1024 || h > 1024)
+  auto *published = sender.published_texture();
+  if (!published || !w || !h || w > 1024 || h > 1024)
     return 0;
   texture(thumbnail, w, h, DXGI_FORMAT_B8G8R8A8_UNORM);
-  scale(frame.Get(), thumbnail.Get());
+  scale(published, thumbnail.Get());
   texture(staging, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, true);
   context->CopyResource(staging.Get(), thumbnail.Get());
   D3D11_MAPPED_SUBRESOURCE map{};

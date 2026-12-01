@@ -54,29 +54,41 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         a.css = "html,body{background:lime!important} i,b,em,output{display:none}".into();
         api.css(&a, true);
         thread::sleep(Duration::from_millis(400));
-        let frozen_color=api.thumbnail(1,1,1);
-        let mutex_name=std::ffi::CString::new(format!("{}_SpoutAccessMutex",api.snapshot(1).name())).unwrap();
-        #[link(name="kernel32")]
+        let frozen_color = api.thumbnail(1, 1, 1);
+        let mutex_name =
+            std::ffi::CString::new(format!("{}_SpoutAccessMutex", api.snapshot(1).name())).unwrap();
+        #[link(name = "kernel32")]
         extern "system" {
-            fn OpenMutexA(access:u32,inherit:i32,name:*const i8)->isize;
-            fn WaitForSingleObject(object:isize,timeout:u32)->u32;
-            fn ReleaseMutex(object:isize)->i32;
-            fn CloseHandle(object:isize)->i32;
+            fn OpenMutexA(access: u32, inherit: i32, name: *const i8) -> isize;
+            fn WaitForSingleObject(object: isize, timeout: u32) -> u32;
+            fn ReleaseMutex(object: isize) -> i32;
+            fn CloseHandle(object: isize) -> i32;
         }
-        let mutex=unsafe{OpenMutexA(0x100001,0,mutex_name.as_ptr())};
-        if mutex==0 || unsafe{WaitForSingleObject(mutex,1000)}!=0{return Err("Could not hold receiver mutex".into());}
+        let mutex = unsafe { OpenMutexA(0x100001, 0, mutex_name.as_ptr()) };
+        if mutex == 0 || unsafe { WaitForSingleObject(mutex, 1000) } != 0 {
+            return Err("Could not hold receiver mutex".into());
+        }
         if api.snapshot(1).frames != frozen {
             return Err("Published while paused".into());
         }
         runtime.stop(2);
         runtime.pause_all();
-        let during_contention=api.snapshot(1).frames;
-        unsafe{ReleaseMutex(mutex);CloseHandle(mutex);}
-        if during_contention!=frozen{return Err("A skipped send was counted during receiver contention".into());}
-        if frozen_color!=Some(vec![0,0,0,0]){return Err("Pause preview lost the last published pixels".into());}
-        color(api,1,[0,255,0,255])?;
-        std::fs::write(profile.join("check-green"),"").map_err(|e|e.to_string())?;
-        wait("receiver observed static green frame",||profile.join("green-ok").exists())?;
+        let during_contention = api.snapshot(1).frames;
+        unsafe {
+            ReleaseMutex(mutex);
+            CloseHandle(mutex);
+        }
+        if during_contention != frozen {
+            return Err("A skipped send was counted during receiver contention".into());
+        }
+        if frozen_color != Some(vec![0, 0, 0, 0]) {
+            return Err("Pause preview lost the last published pixels".into());
+        }
+        color(api, 1, [0, 255, 0, 255])?;
+        std::fs::write(profile.join("check-green"), "").map_err(|e| e.to_string())?;
+        wait("receiver observed static green frame", || {
+            profile.join("green-ok").exists()
+        })?;
         wait("resume retained static frame", || {
             api.snapshot(1).frames > frozen
         })?;
@@ -90,6 +102,10 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         color(api, 1, [0, 0, 255, 255])?;
         (api.reload)(1);
         color(api, 1, [0, 0, 255, 255])?;
+        std::fs::write(profile.join("check-size"), "").map_err(|e| e.to_string())?;
+        wait("receiver observed resized blue page", || {
+            profile.join("size-ok").exists()
+        })?;
         runtime.stop(1);
         runtime.start(&resized, true)?;
         wait("sender name released after Stop", || {

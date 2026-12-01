@@ -2,13 +2,13 @@ param([ValidateSet('GpuOverlay','PixelOverlay','Fallback','Lifecycle','Profile')
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $app=Join-Path $AppDir 'url2spout.exe'
-$probe=Join-Path $root 'target/native/Release/receiver.exe'
+$probe=if($env:URL2SPOUT_TEST_RECEIVER){$env:URL2SPOUT_TEST_RECEIVER}else{Join-Path $root 'target/native/Release/receiver.exe'}
 if (!(Test-Path $app)) { throw 'Build the verification client with ./scripts/stage.ps1 -Release -Verification' }
 $testRoot=if($env:URL2SPOUT_TEST_ROOT){$env:URL2SPOUT_TEST_ROOT}else{Join-Path $root 'target/smoke'}
-$profile=Join-Path $testRoot ([Guid]::NewGuid().ToString('N'))
-New-Item -Type Directory -Force $profile | Out-Null
+$testProfile=Join-Path $testRoot ([Guid]::NewGuid().ToString('N'))
+New-Item -Type Directory -Force $testProfile | Out-Null
 $name='Url2spoutTest-'+[Guid]::NewGuid().ToString('N').Substring(0,8)
-$env:URL2SPOUT_PROFILE=$profile
+$env:URL2SPOUT_PROFILE=$testProfile
 $env:URL2SPOUT_TEST_FILE=(Resolve-Path (Join-Path $root 'tests/fixtures/overlay.html')).Path
 $env:URL2SPOUT_TEST_NAME=$name
 $env:URL2SPOUT_FRAME_MODE=$Case
@@ -20,38 +20,43 @@ function Run-Checks([string]$mode) {
     $p=Start-Process @opts
     try {
         $watch=[Diagnostics.Stopwatch]::StartNew()
-        while (!(Test-Path "$profile/ready") -and !$p.HasExited -and $watch.Elapsed.TotalSeconds -lt 120){
-            if((Test-Path "$profile/check-green") -and !(Test-Path "$profile/green-ok")){
+        while (!(Test-Path "$testProfile/ready") -and !$p.HasExited -and $watch.Elapsed.TotalSeconds -lt 120){
+            if((Test-Path "$testProfile/check-green") -and !(Test-Path "$testProfile/green-ok")){
                 & $probe $name 'green'
                 if($LASTEXITCODE){throw 'Receiver missed the resumed green frame'}
-                [IO.File]::WriteAllText("$profile/green-ok","")
+                [IO.File]::WriteAllText("$testProfile/green-ok","")
+            }
+            if((Test-Path "$testProfile/check-size") -and !(Test-Path "$testProfile/size-ok")){
+                & $probe $name 'resized'
+                if($LASTEXITCODE){throw 'Receiver missed 721 x 1279 blue output'}
+                [IO.File]::WriteAllText("$testProfile/size-ok","")
             }
             Start-Sleep -Milliseconds 75
         }
-        if (Test-Path "$profile/failure") {throw (Get-Content "$profile/failure" -Raw)}
-        if (!(Test-Path "$profile/ready")){throw "Sender did not become ready (exit $($p.ExitCode))"}
+        if (Test-Path "$testProfile/failure") {throw (Get-Content "$testProfile/failure" -Raw)}
+        if (!(Test-Path "$testProfile/ready")){throw "Sender did not become ready (exit $($p.ExitCode))"}
         & $probe $name
-        if ($LASTEXITCODE) {throw "Receiver check failed, profile at $profile"}
-        $status=Get-Content "$profile/sender-status.txt"
+        if ($LASTEXITCODE) {throw "Receiver check failed, profile at $testProfile"}
+        $status=Get-Content "$testProfile/sender-status.txt"
         $expected=if($mode -in 'PixelOverlay','Fallback'){2}else{1}
         if($status -notlike "path=$expected *"){throw "Unexpected delivery: $status"}
         Write-Output "$mode | $status"
     } finally {
-        [IO.File]::WriteAllText("$profile/quit","")
+        [IO.File]::WriteAllText("$testProfile/quit","")
         if (!$p.WaitForExit(15000)) { $p.Kill();Write-Warning 'Stopped test host after shutdown timeout' }
     }
     if ($p.ExitCode -ne 0){throw "App exited $($p.ExitCode)"}
 }
 try {
     if($Case -in 'Lifecycle','Profile'){
-        $server=Start-Process python -ArgumentList ('"'+(Join-Path $root 'tests/support/server.py')+'"'),('"'+$profile+'"') -WindowStyle Hidden -PassThru
+        $server=Start-Process python -ArgumentList ('"'+(Join-Path $root 'tests/support/server.py')+'"'),('"'+$testProfile+'"') -WindowStyle Hidden -PassThru
         $watch=[Diagnostics.Stopwatch]::StartNew()
-        while (!(Test-Path "$profile/origin") -and !$server.HasExited -and $watch.Elapsed.TotalSeconds -lt 10){Start-Sleep -Milliseconds 100}
-        $env:URL2SPOUT_ORIGIN=(Get-Content "$profile/origin" -Raw).Trim()
+        while (!(Test-Path "$testProfile/origin") -and !$server.HasExited -and $watch.Elapsed.TotalSeconds -lt 10){Start-Sleep -Milliseconds 100}
+        $env:URL2SPOUT_ORIGIN=(Get-Content "$testProfile/origin" -Raw).Trim()
     }
     Run-Checks $Case
     if($Case -eq 'Profile'){
-        Remove-Item -LiteralPath "$profile/ready","$profile/quit"
+        Remove-Item -LiteralPath "$testProfile/ready","$testProfile/quit"
         Run-Checks 'PersistedProfile'
     }
 } finally {

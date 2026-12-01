@@ -34,6 +34,7 @@ cargo test --locked
 ./scripts/smoke.ps1 -Case Fallback
 ./scripts/smoke.ps1 -Case Lifecycle
 ./scripts/smoke.ps1 -Case Profile
+./scripts/background.ps1 -Tray
 ./scripts/benchmark.ps1
 ```
 

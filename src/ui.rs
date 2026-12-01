@@ -25,7 +25,7 @@ pub fn run(api: &'static Api) -> i32 {
     match eframe::run_native(
         "url2spout",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(api, &cc.egui_ctx)))),
+        Box::new(move |cc| Ok(Box::new(App::new(api, cc)))),
     ) {
         Ok(()) => 0,
         Err(e) => {
@@ -39,6 +39,7 @@ pub fn run(api: &'static Api) -> i32 {
 }
 struct App {
     config: Config,
+    hwnd: isize,
     file: PathBuf,
     writable: bool,
     runtime: Runtime,
@@ -61,7 +62,17 @@ struct App {
     preview_reads: u64,
 }
 impl App {
-    fn new(api: &'static Api, ctx: &egui::Context) -> Self {
+    fn new(api: &'static Api, cc: &eframe::CreationContext<'_>) -> Self {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let ctx = &cc.egui_ctx;
+        let hwnd = cc
+            .window_handle()
+            .ok()
+            .and_then(|h| match h.as_raw() {
+                RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+                _ => None,
+            })
+            .unwrap_or(0);
         let file = Config::path();
         let (config, writable, notice) = match Config::load(&file) {
             Ok(c) => (c, true, String::new()),
@@ -74,6 +85,7 @@ impl App {
         let metrics = std::env::var_os("URL2SPOUT_BENCHMARK")
             .and_then(|_| std::fs::File::create(file.with_file_name("metrics.tsv")).ok());
         let mut app = Self {
+            hwnd,
             metrics,
             started: Instant::now(),
             preview_reads: 0,
@@ -116,7 +128,7 @@ impl App {
     }
     fn init_tray(&mut self, ctx: &egui::Context) {
         if self.tray.is_none() {
-            match Tray::new(ctx) {
+            match Tray::new(ctx, self.hwnd) {
                 Ok(t) => self.tray = Some(t),
                 Err(e) => {
                     self.config.tray = false;
@@ -397,7 +409,7 @@ impl App {
                 let a = active.unwrap();
                 if Some((s.id, a.stats.frames)) != self.last_preview
                     && Instant::now() >= self.next_preview
-                    && !a.paused
+                    && a.stats.frames > 0
                 {
                     let scale = (640. / dims.x.max(dims.y)).min(1.);
                     let (w, h) = (
@@ -426,7 +438,7 @@ impl App {
             }
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 3., Color32::from_rgb(33, 39, 45));
-            if can_preview && self.preview.is_some() {
+            if let (true, Some(preview)) = (can_preview, &self.preview) {
                 let side = 18.;
                 let mut row = 0;
                 let mut y = rect.top();
@@ -444,7 +456,7 @@ impl App {
                     row += 1;
                 }
                 painter.image(
-                    self.preview.as_ref().unwrap().id(),
+                    preview.id(),
                     rect,
                     egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
                     Color32::WHITE,

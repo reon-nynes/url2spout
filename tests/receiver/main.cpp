@@ -11,13 +11,19 @@ int main(int argc, char **argv) {
   receiver.SetReceiverName(argv[1]);
   if (!receiver.OpenDirectX11())
     return 3;
-  if (argc == 3 && std::string(argv[2])=="green") {
-    std::vector<unsigned char> bytes(1920*1080*4);
-    auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(5);
-    while(std::chrono::steady_clock::now()<limit){
-      if(receiver.ReceiveImage(bytes.data(),1920,1080,false,false) && !receiver.IsUpdated()){
-        auto* p=bytes.data()+4*(540*1920+960);
-        if(p[0]==0 && p[1]==255 && p[2]==0 && p[3]==255) return 0;
+  if (argc == 3 && std::string(argv[2])=="absent") return receiver.GetSenderIndex(argv[1])<0 ? 0 : 8;
+  if (argc == 3 && (std::string(argv[2]) == "green" || std::string(argv[2])=="resized")) {
+    bool resized=std::string(argv[2])=="resized";
+    unsigned w=resized?721:1920,h=resized?1279:1080;
+    std::vector<unsigned char> bytes(w*h*4);
+    auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < limit) {
+      if (receiver.ReceiveImage(bytes.data(), w,h, false, false) &&
+          !receiver.IsUpdated()) {
+        if(receiver.GetSenderWidth()!=w || receiver.GetSenderHeight()!=h) continue;
+        auto *p = bytes.data() + 4*((h/2)*w+w/2);
+        if (p[0] == (resized?255:0) && p[1] == (resized?0:255) && p[2] == 0 && p[3] == 255)
+          return 0;
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(15));
     }

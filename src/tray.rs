@@ -13,7 +13,14 @@ pub struct Tray {
     pub restored: Arc<AtomicBool>,
 }
 impl Tray {
-    pub fn new(ctx: &Context) -> Result<Self, String> {
+    pub fn new(ctx: &Context, hwnd: isize) -> Result<Self, String> {
+        if hwnd == 0 {
+            return Err("The native window is unavailable for tray restore.".into());
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn ShowWindowAsync(hwnd: isize, cmd: i32) -> i32;
+        }
         let menu = Menu::new();
         let show = MenuItem::new("Open url2spout", true, None);
         let exit = MenuItem::new("Quit url2spout", true, None);
@@ -49,6 +56,11 @@ impl Tray {
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             if event.id == show_id || event.id == exit_id {
                 r.store(true, Ordering::Release);
+                // A hidden winit window can stop producing paints. Wake the HWND
+                // so the queued viewport commands can be processed.
+                unsafe {
+                    ShowWindowAsync(hwnd, 9);
+                }
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                 if event.id == exit_id {

@@ -9,15 +9,16 @@ $results=@()
 foreach ($path in 'GpuOverlay','PixelOverlay') {
  foreach ($count in 1,2) {
   foreach ($preview in $true,$false) {
-    $profile=Join-Path $root ('target/bench/'+[guid]::NewGuid().ToString('N'))
-    New-Item -Type Directory -Force $profile | Out-Null
+    $testRoot=if($env:URL2SPOUT_TEST_ROOT){$env:URL2SPOUT_TEST_ROOT}else{Join-Path $root 'target/bench'}
+    $testProfile=Join-Path $testRoot ([guid]::NewGuid().ToString('N'))
+    New-Item -Type Directory -Force $testProfile | Out-Null
     $sources=@(foreach ($id in 1..$count) { @{
         id=$id;address=$fixture;label="Benchmark $id";name="Bench-$PID-$id";css='';
         canvas=@{width=1920;height=1080;fps=30;scale=1.0}
     } })
     @{version=1;sources=$sources;autostart=$true;energy_saving=!$preview;last_running=@(1..$count)} |
-        ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM "$profile/sources.json"
-    $env:URL2SPOUT_PROFILE=$profile
+        ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM "$testProfile/sources.json"
+    $env:URL2SPOUT_PROFILE=$testProfile
     $env:URL2SPOUT_FRAME_MODE=$path
     $env:URL2SPOUT_BENCHMARK='1'
     $p=Start-Process -FilePath $app -PassThru -WindowStyle Hidden
@@ -25,7 +26,7 @@ foreach ($path in 'GpuOverlay','PixelOverlay') {
         $warm=[Diagnostics.Stopwatch]::StartNew()
         do {
             Start-Sleep -Milliseconds 250
-            $samples=if(Test-Path "$profile/metrics.tsv"){Get-Content "$profile/metrics.tsv" -Tail $count}
+            $samples=if(Test-Path "$testProfile/metrics.tsv"){Get-Content "$testProfile/metrics.tsv" -Tail $count}
         } while ((!$samples -or [long](@($samples)[-1].Split([char]9)[2]) -lt 25) -and !$p.HasExited -and $warm.Elapsed.TotalSeconds -lt 30)
         if (!$samples){throw 'No application samples during warm-up'}
         Start-Sleep -Seconds 2
@@ -35,18 +36,18 @@ foreach ($path in 'GpuOverlay','PixelOverlay') {
         $before=@(Get-Process -Id $known -ErrorAction SilentlyContinue)
         $cpu0=($before | Measure-Object CPU -Sum).Sum
         $first=@{}
-        foreach ($row in Get-Content "$profile/metrics.tsv"){ $v=$row.Split([char]9); $first[$v[1]]=$v }
+        foreach ($row in Get-Content "$testProfile/metrics.tsv"){ $v=$row.Split([char]9); $first[$v[1]]=$v }
         $sw=[Diagnostics.Stopwatch]::StartNew()
         $probes=@(foreach($id in 1..$count) {
-            Start-Process $probe -ArgumentList "Bench-$PID-$id",$Seconds -WindowStyle Hidden -PassThru -RedirectStandardOutput "$profile/probe-$id.json"
+            Start-Process $probe -ArgumentList "Bench-$PID-$id",$Seconds -WindowStyle Hidden -PassThru -RedirectStandardOutput "$testProfile/probe-$id.json"
         })
         foreach($probeProcess in $probes){$probeProcess.WaitForExit();if($probeProcess.ExitCode){throw "Receiver exited $($probeProcess.ExitCode)"}}
         $after=@(Get-Process -Id $known -ErrorAction SilentlyContinue)
         $cpu1=($after | Measure-Object CPU -Sum).Sum
         $cores=($cpu1-$cpu0)/$sw.Elapsed.TotalSeconds
         foreach($id in 1..$count){
-            $obs=Get-Content -Raw "$profile/probe-$id.json" | ConvertFrom-Json
-            $f=$first["$id"]; $z=@(Get-Content "$profile/metrics.tsv" | Where-Object {($_.Split([char]9))[1] -eq "$id"})[-1].Split([char]9)
+            $obs=Get-Content -Raw "$testProfile/probe-$id.json" | ConvertFrom-Json
+            $f=$first["$id"]; $z=@(Get-Content "$testProfile/metrics.tsv" | Where-Object {($_.Split([char]9))[1] -eq "$id"})[-1].Split([char]9)
             $actual=if($z[3] -eq '1'){'GpuOverlay'}else{'PixelOverlay'}
             if ($path -ne $actual){throw "Unexpected renderer path: $actual"}
             $reads=[long]$z[4]-[long]$f[4]
