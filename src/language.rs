@@ -1,0 +1,79 @@
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Language {
+    #[default]
+    #[serde(rename = "en")]
+    English,
+    #[serde(rename = "zh-CN")]
+    Chinese,
+}
+
+impl Language {
+    pub fn t(self, en: &'static str, zh: &'static str) -> &'static str {
+        match self {
+            Self::English => en,
+            Self::Chinese => zh,
+        }
+    }
+
+    // Application and renderer diagnostics retain OS details and numeric error codes.
+    pub fn diagnostic(self, message: &str) -> Cow<'_, str> {
+        if self == Self::English {
+            return Cow::Borrowed(message);
+        }
+        for (en, zh) in DIAGNOSTICS {
+            if let Some(detail) = message.strip_prefix(en) {
+                let detail = detail.replace("). Reload this source.", "）。请重新加载此来源。");
+                return Cow::Owned(format!("{zh}{detail}"));
+            }
+        }
+        Cow::Borrowed(message)
+    }
+}
+
+const DIAGNOSTICS: &[(&str, &str)] = &[
+    ("Invalid address", "无效的网址"),
+    ("Invalid sender name", "无效的发送端名称"),
+    ("Invalid CSS", "无效的 CSS"),
+    ("Missing settings directory", "找不到设置目录"),
+    ("Use 1–8192 pixels, 1–60 fps and a device scale of 0.5–4.", "尺寸应为 1–8192 像素，帧率为 1–60，网页缩放为 0.5–4。"),
+    ("The selected local HTML file is missing.", "找不到所选的本地 HTML 文件。"),
+    ("Invalid local path.", "本地文件路径无效。"),
+    ("Enter a complete HTTP or HTTPS URL, or select a local file.", "请输入完整的 HTTP 或 HTTPS 网址，或选择本地文件。"),
+    ("Use HTTP, HTTPS, or the local HTML file picker.", "请使用 HTTP、HTTPS 网址，或选择本地 HTML 文件。"),
+    ("Use 1–200 English letters, numbers, spaces, periods, underscores or hyphens for the sender name.", "发送端名称须为 1–200 个字符，仅可使用英文字母、数字、空格、点、下划线或连字符。"),
+    ("The native window is unavailable for tray restore.", "无法从托盘恢复主窗口。"),
+    ("Could not load settings. Saving is disabled for this session.", "无法读取设置，本次运行已暂停保存。"),
+    ("Could not save settings: ", "无法保存设置："),
+    ("Unsupported settings version ", "不支持的设置版本："),
+    ("Duplicate source IDs in settings.", "设置中存在重复的来源 ID。"),
+    ("Browser cache cleared.", "已清除浏览器缓存。"),
+    ("Cache clearing timed out.", "清除缓存超时。"),
+    ("Chromium renderer exited (", "Chromium 渲染进程已退出（"),
+    ("Page returned HTTP ", "网页返回 HTTP "),
+    ("Page load failed (", "网页加载失败 ("),
+    ("Accelerated paint unavailable", "硬件加速绘制不可用"),
+    ("Chromium rejected offscreen browser creation", "Chromium 无法创建离屏浏览器"),
+    ("CEF UI thread unavailable", "CEF 界面线程不可用"),
+    ("Source already active", "来源已启动"),
+    ("Unable to initialize Spout sender", "无法初始化 Spout 发送端"),
+    ("Spout could not register or resize the sender", "Spout 无法注册发送端或调整尺寸"),
+    ("Create D3D11 device", "创建 D3D11 设备失败"),
+    ("Create copy fence", "创建复制同步对象失败"),
+    ("Allocate frame texture", "分配帧纹理失败"),
+    ("Query D3D11.1", "查询 D3D11.1 失败"),
+    ("Enumerate display adapters", "枚举显示适配器失败"),
+    ("Open Chromium texture on available D3D11 adapters", "无法在可用的 D3D11 适配器上打开 Chromium 纹理"),
+    ("Complete Chromium texture copy", "复制 Chromium 纹理失败"),
+    ("Compile resize vertex shader", "编译缩放顶点着色器失败"),
+    ("Compile resize pixel shader", "编译缩放像素着色器失败"),
+    ("Create vertex shader", "创建顶点着色器失败"),
+    ("Create pixel shader", "创建像素着色器失败"),
+    ("Create resize sampler", "创建缩放采样器失败"),
+    ("Create frame view", "创建帧视图失败"),
+    ("Create output view", "创建输出视图失败"),
+    ("Publish on sender adapter", "发送端显卡发布帧失败"),
+    ("Read preview", "读取预览失败"),
+];

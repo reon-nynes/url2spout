@@ -17,6 +17,7 @@ pub struct Config {
     pub energy_saving: bool,
     pub tray: bool,
     pub dark: bool,
+    pub language: crate::language::Language,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -30,6 +31,7 @@ impl Default for Config {
             energy_saving: false,
             tray: false,
             dark: true,
+            language: Default::default(),
         }
     }
 }

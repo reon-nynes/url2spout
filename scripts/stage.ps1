@@ -26,12 +26,13 @@ try {
     if($Verification){$targets+='receiver'}
     cmake --build target/native --config Release --target @targets --parallel 6
     if ($LASTEXITCODE) {throw 'Native build failed'}
-    $cargoArgs=@('build','--locked')
+    $cargoArgs=@('rustc','--lib','--locked')
     if ($Verification) {$cargoArgs+=@('--features','verification')}
     $dest=if($Verification){'target/verification-app'}else{'dist'}
     $cargoProfile='debug'
     if ($Release) {$cargoArgs+='--release'; $cargoProfile='release'}
-    cargo @cargoArgs
+    # Statically link the CRT in the UI DLL so a clean Windows machine can load it.
+    cargo @cargoArgs -- -C target-feature=+crt-static
     if ($LASTEXITCODE) {throw 'Rust build failed'}
     New-Item -Type Directory -Force $dest | Out-Null
     # Robocopy skips identical files and preserves the resource directory tree.
@@ -45,9 +46,11 @@ try {
     Copy-Item "$cef/LICENSE.txt" "$dest/CEF-LICENSE.txt"
     Copy-Item "$cef/CREDITS.html" "$dest/CEF-CREDITS.html"
     Copy-Item "$deps/spout/LICENSE" "$dest/Spout-LICENSE.txt"
+    Copy-Item assets/fonts/OFL.txt "$dest/NotoSansSC-LICENSE.txt"
     Copy-Item README.md "$dest/README.md"
     if ($Release -and !$Verification) {
         tar -caf target/url2spout-windows-x64.zip -C dist .
         if ($LASTEXITCODE) {throw 'ZIP creation failed'}
+        ./scripts/bundle-portable.ps1 -Archive target/url2spout-windows-x64.zip -Output target/url2spout-portable.exe
     }
 } finally { Pop-Location }

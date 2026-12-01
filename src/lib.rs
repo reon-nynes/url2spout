@@ -1,7 +1,9 @@
+mod appearance;
 pub mod config;
 #[cfg(feature = "verification")]
 #[path = "../tests/support/driver.rs"]
 mod driver;
+pub mod language;
 mod native;
 mod runtime;
 pub mod source;

@@ -9,11 +9,23 @@ use tray_icon::{
 };
 pub struct Tray {
     _icon: TrayIcon,
+    show: MenuItem,
+    exit: MenuItem,
     pub quit: Arc<AtomicBool>,
     pub restored: Arc<AtomicBool>,
 }
 impl Tray {
-    pub fn new(ctx: &Context, hwnd: isize) -> Result<Self, String> {
+    pub fn set_language(&self, lang: crate::language::Language) {
+        self.show
+            .set_text(lang.t("Open url2spout", "打开 url2spout"));
+        self.exit
+            .set_text(lang.t("Quit url2spout", "退出 url2spout"));
+    }
+    pub fn new(
+        ctx: &Context,
+        hwnd: isize,
+        lang: crate::language::Language,
+    ) -> Result<Self, String> {
         if hwnd == 0 {
             return Err("The native window is unavailable for tray restore.".into());
         }
@@ -22,8 +34,8 @@ impl Tray {
             fn ShowWindowAsync(hwnd: isize, cmd: i32) -> i32;
         }
         let menu = Menu::new();
-        let show = MenuItem::new("Open url2spout", true, None);
-        let exit = MenuItem::new("Quit url2spout", true, None);
+        let show = MenuItem::new(lang.t("Open url2spout", "打开 url2spout"), true, None);
+        let exit = MenuItem::new(lang.t("Quit url2spout", "退出 url2spout"), true, None);
         menu.append_items(&[&show, &exit])
             .map_err(|e| e.to_string())?;
         let mut pixels = vec![0; 32 * 32 * 4];
@@ -74,6 +86,8 @@ impl Tray {
         }));
         Ok(Self {
             _icon: tray,
+            show,
+            exit,
             quit,
             restored,
         })

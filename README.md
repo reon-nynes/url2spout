@@ -4,16 +4,24 @@ A Windows x64 desktop app that turns web overlays into independent Spout2 video 
 
 ## Run
 
-Extract the entire Windows release ZIP into one folder and launch **url2spout.exe**. Keep the Chromium DLLs, data files and locales beside the executable.
+Double-click **url2spout-portable.exe**. The first launch verifies and expands its embedded runtime into `%LOCALAPPDATA%\url2spout\runtime\<payload-hash>`. Later launches reuse that build. One file is sufficient for distribution. The runtime cache, source settings and browser profile live on each Windows account. Each update has its own runtime directory. The folder distribution is also available as a ZIP. Extract its full contents before starting `url2spout.exe`.
+
+Choose **Settings → Language → 简体中文** to switch immediately. The app remembers the choice. Source labels and sender names remain exactly as entered. The Windows file chooser follows the Windows display language.
 
 1. Choose **Add source**, paste an HTTP or HTTPS URL, or select a local HTML file.
 2. Adjust the sender name, output dimensions, frame rate, page scale or custom CSS. Select **Apply changes**.
 3. Select **Start output**, then choose the displayed sender name in your Spout receiver. Use **Copy name** when configuring a receiver manually. In OBS, add a Spout2 Capture source using an installed Spout2 receiver plugin.
-4. **Preview off** disables the in-app preview. **Pause outputs** freezes the published images while the pages continue running. **Stop** releases a source. Enable close-to-tray in Settings to keep publishing after closing the window.
+4. **Hide preview** disables the in-app preview. **Pause all** freezes the published images while the pages continue running. **Stop output** releases a source. Enable close-to-tray in Settings to keep publishing after closing the window.
 
 Sources default to 1920 × 1080 at 24 fps. The status bar reports the active frame path and successful publication count. For a laptop with multiple GPUs, configure the receiving application to use the same adapter as the sender. Animated pages, canvas size and the number of active sources determine rendering cost.
 
 The app saves settings in the current user's Local AppData folder under `url2spout/sources.json`. The separate Chromium profile preserves site sessions. **Clear browser cache** clears cached resources. Saved source URLs can include private tokens, so treat a shared settings file as sensitive.
+
+## 中文快速开始
+
+1. 双击 **url2spout-portable.exe**，首次启动时会在当前用户的本地应用数据目录解压运行文件。打开 **Settings → Language**，选择 **简体中文**。
+2. 点击 **添加来源**，输入网址或选择本地 HTML 文件。在 **属性** 中设置输出尺寸、帧率、网页缩放和自定义 CSS，然后点击 **应用更改**。窗口较窄时，可从预览上方打开 **属性**。
+3. 点击 **开始输出**，在接收软件中选择预览下方显示的 **Spout 发送端**。**隐藏预览** 仅关闭本地预览，**全部暂停** 会冻结所有活动输出。
 
 ## Build and test
 
@@ -24,7 +32,7 @@ Use PowerShell 7, Rust's stable x64 MSVC toolchain, Visual Studio 2022 Build Too
 ./dist/url2spout.exe
 ```
 
-The portable archive is written to `target/url2spout-windows-x64.zip`. Chromium and Spout notices are included. The production executable uses CEF's sandbox-enabled Windows bootstrap.
+The release build produces `target/url2spout-portable.exe` and `target/url2spout-windows-x64.zip`. The independent Rust launcher is built from `portable/Cargo.toml`. It requires Rust 1.89 or later. The runtime includes Chromium, Spout and Noto Sans SC license notices. The production executable uses CEF's sandbox-enabled Windows bootstrap.
 
 ```powershell
 cargo test --locked
@@ -35,6 +43,7 @@ cargo test --locked
 ./scripts/smoke.ps1 -Case Lifecycle
 ./scripts/smoke.ps1 -Case Profile
 ./scripts/background.ps1 -Tray
+./scripts/test-portable.ps1
 ./scripts/benchmark.ps1
 ```
 

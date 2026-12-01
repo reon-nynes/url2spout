@@ -1,6 +1,20 @@
 use url2spout_ui::config::Config;
 use url2spout_ui::source::Canvas;
 #[test]
+fn legacy_profiles_get_english_and_chinese_survives_restart() {
+    use url2spout_ui::language::Language;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sources.json");
+    std::fs::write(&path, r#"{"version":1}"#).unwrap();
+    let mut config = Config::load(&path).unwrap();
+    assert!(config.language == Language::English);
+    config.language = Language::Chinese;
+    config.add("https://example.com", Canvas::default());
+    config.sources[0].label = "直播聊天".into();
+    config.save(&path).unwrap();
+    assert!(Config::load(&path).unwrap() == config);
+}
+#[test]
 fn settings_and_duplicate_survive_restart() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("settings.json");
