@@ -58,3 +58,7 @@ cargo test --locked
 ```
 
 Receiver checks require a Windows graphics session with a D3D11-capable adapter. Lifecycle and profile checks use Python 3 for a temporary loopback web server. Benchmarks launch the normal app and measure actual sender publications and distinct received frames over 60 seconds per configuration. Test profiles, probe results and build products stay under `target`. The design and implementation plan are under `docs/superpowers`.
+
+## License
+
+url2spout is licensed under the GNU General Public License, version 3 only (`GPL-3.0-only`). Each portable edition includes the project license and the notices for its bundled components. [License text](LICENSE) · [Source code](https://github.com/reon-nynes/url2spout)
