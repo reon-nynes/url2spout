@@ -7,6 +7,7 @@ pub mod language;
 mod native;
 mod runtime;
 pub mod source;
+mod transform;
 mod tray;
 mod ui;
 

@@ -19,8 +19,9 @@ Choose **Settings → Language → 简体中文** to switch immediately. The app
 
 1. Choose **Add source**, paste an HTTP or HTTPS URL, or select a local HTML file.
 2. Adjust the sender name, output dimensions, frame rate, page scale or custom CSS. Select **Apply changes**.
-3. Select **Start output**, then choose the displayed sender name in your Spout receiver. Use **Copy name** when configuring a receiver manually. In OBS, add a Spout2 Capture source using an installed Spout2 receiver plugin.
-4. **Hide preview** disables the in-app preview. **Pause all** freezes the published images while the pages continue running. **Stop output** releases a source. Enable close-to-tray in Settings to keep publishing after closing the window.
+3. Drag any corner of the centered preview to change the output size. Hold **Shift** to keep the starting aspect ratio or press **Esc** to cancel. Release to save the dimensions, reflow the web page and update the Spout feed under the same sender name.
+4. Select **Start output**, then choose the displayed sender name in your Spout receiver. Use **Copy name** when configuring a receiver manually. In OBS, add a Spout2 Capture source using an installed Spout2 receiver plugin.
+5. **Hide preview** disables the in-app preview. **Pause all** freezes the published images while the pages continue running. **Stop output** releases a source. Enable close-to-tray in Settings to keep publishing after closing the window.
 
 Sources default to 1920 × 1080 at 24 fps. The status bar reports the active frame path and successful publication count. For a laptop with multiple GPUs, configure the receiving application to use the same adapter as the sender. Animated pages, canvas size and the number of active sources determine rendering cost.
 
@@ -30,7 +31,8 @@ The app saves settings in the current user's Local AppData folder under `url2spo
 
 1. 已安装 Microsoft Edge WebView2 Evergreen 运行时的电脑可使用 **url2spout-webview2-portable.exe**。也可选择自带 Chromium 的 **url2spout-cef-portable.exe**。双击所选程序，首次启动时会在当前用户的本地应用数据目录解压运行文件。打开 **Settings → Language**，选择 **简体中文**。
 2. 点击 **添加来源**，输入网址或选择本地 HTML 文件。在 **属性** 中设置输出尺寸、帧率、网页缩放和自定义 CSS，然后点击 **应用更改**。窗口较窄时，可从预览上方打开 **属性**。
-3. 点击 **开始输出**，在接收软件中选择预览下方显示的 **Spout 发送端**。**隐藏预览** 仅关闭本地预览，**全部暂停** 会冻结所有活动输出。
+3. 拖动预览画面的任一角点可调整尺寸。按住 **Shift** 锁定原宽高比，按 **Esc** 取消。松开后自动保存尺寸、重新排版网页并更新同名 Spout 输出。
+4. 点击 **开始输出**，在接收软件中选择预览下方显示的 **Spout 发送端**。**隐藏预览** 仅关闭本地预览，**全部暂停** 会冻结所有活动输出。
 
 ## Build and test
 

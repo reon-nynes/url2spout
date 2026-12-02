@@ -5,6 +5,7 @@ use crate::{
     native::Api,
     runtime::Runtime,
     source::{Canvas, Source},
+    transform,
     tray::Tray,
 };
 use eframe::egui::{self, Color32, RichText, Vec2, ViewportCommand};
@@ -56,6 +57,7 @@ struct App {
     tray: Option<Tray>,
     hidden: bool,
     quitting: bool,
+    transform: transform::Transform,
     preview: Option<egui::TextureHandle>,
     last_preview: Option<(u64, u64)>,
     next_preview: Instant,
@@ -111,6 +113,7 @@ impl App {
             tray: None,
             hidden: false,
             quitting: false,
+            transform: transform::Transform::default(),
             preview: None,
             last_preview: None,
             next_preview: Instant::now(),
@@ -150,6 +153,7 @@ impl App {
         }
     }
     fn select(&mut self, id: Option<u64>) {
+        self.transform = transform::Transform::default();
         self.selected = id;
         self.draft = self
             .config
@@ -182,12 +186,39 @@ impl App {
         };
         match self.runtime.apply(old, &new, self.config.transparent) {
             Ok(()) => {
+                if old.canvas != new.canvas {
+                    self.transform = transform::Transform::default();
+                }
                 *old = new;
                 self.save();
                 self.last_preview = None;
             }
             Err(e) => self.notice = e,
         }
+    }
+    fn resize_from_preview(&mut self, id: u64, [width, height]: [u32; 2]) {
+        let Some(source) = self.config.sources.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        let mut resized = source.clone();
+        resized.canvas.width = width;
+        resized.canvas.height = height;
+        if let Err(error) = self
+            .runtime
+            .apply(source, &resized, self.config.transparent)
+        {
+            self.notice = error;
+            return;
+        }
+        source.canvas = resized.canvas;
+        if let Some(draft) = self.draft.as_mut().filter(|s| s.id == id) {
+            draft.canvas.width = width;
+            draft.canvas.height = height;
+        }
+        self.last_preview = None;
+        self.preview = None;
+        self.next_preview = Instant::now();
+        self.save();
     }
     fn top(&mut self, ctx: &egui::Context) {
         let l = self.config.language;
@@ -482,15 +513,16 @@ impl App {
                         });
                     });
                 });
+                let [width, height] = self
+                    .transform
+                    .pending_size()
+                    .unwrap_or([s.canvas.width, s.canvas.height]);
                 let (state, color) = source_state(ui, l, self.runtime.active.get(&s.id));
                 ui.horizontal(|ui| {
                     ui.colored_label(color, format!("●  {state}"));
                     ui.colored_label(
                         appearance::muted(ui),
-                        format!(
-                            "{} × {}   ·   {} fps",
-                            s.canvas.width, s.canvas.height, s.canvas.fps
-                        ),
+                        format!("{} × {}   ·   {} fps", width, height, s.canvas.fps),
                     );
                 });
                 ui.add_space(4.);
@@ -520,6 +552,10 @@ impl App {
                         }
                     });
                 });
+                ui.small(l.t(
+                    "Drag a corner to resize · Hold Shift to keep proportions",
+                    "拖动角点调整尺寸 · 按住 Shift 锁定宽高比",
+                ));
                 let active = self.runtime.active.get(&s.id);
                 let name = active
                     .map(|a| a.stats.name())
@@ -556,9 +592,10 @@ impl App {
                 }
                 let available = ui.available_size().max(Vec2::splat(1.));
                 let dims = Vec2::new(s.canvas.width as f32, s.canvas.height as f32);
-                let fit = (available.x / dims.x).min(available.y / dims.y).max(0.01);
                 let (area, _) = ui.allocate_exact_size(available, egui::Sense::hover());
-                let rect = egui::Rect::from_center_size(area.center(), dims * fit);
+                let (rect, committed) =
+                    self.transform
+                        .interact(ui, s.id, area, [s.canvas.width, s.canvas.height]);
                 let can_preview = active.is_some()
                     && !self.config.energy_saving
                     && !self.hidden
@@ -594,7 +631,7 @@ impl App {
                         self.next_preview = Instant::now() + Duration::from_millis(100);
                     }
                 }
-                let painter = ui.painter_at(rect);
+                let painter = ui.painter_at(rect.intersect(area));
                 painter.rect_filled(rect, 3., Color32::from_rgb(51, 57, 58));
                 if let (true, Some(preview)) = (can_preview, &self.preview) {
                     let side = 11.;
@@ -634,6 +671,11 @@ impl App {
                         egui::FontId::proportional(16.),
                         Color32::LIGHT_GRAY,
                     );
+                }
+                transform::paint(ui, area, rect);
+                if let Some(size) = committed {
+                    self.resize_from_preview(s.id, size);
+                    ctx.request_repaint();
                 }
             });
     }
@@ -808,6 +850,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             self.hidden = true;
+            self.transform = transform::Transform::default();
             self.preview = None;
             self.last_preview = None;
         }
