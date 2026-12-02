@@ -4,7 +4,7 @@ The paired CEF and WebView2 measurements are recorded in [the original compariso
 
 ## Reproduce
 
-Run the following commands in PowerShell 7 from the repository root, in an interactive Windows graphics session with the Evergreen Runtime installed. For the CEF baseline, stage the CEF release from `main` and pass its directory with `-AppDir`. Run the timed measurements sequentially to avoid competition between the two senders.
+Run the following commands in PowerShell 7 from the repository root, in an interactive Windows graphics session with the Evergreen Runtime installed. The release build stages both engines. To compare a historical build, pass its folder with `-AppDir`. Run the timed measurements sequentially to avoid competition between the two senders.
 
 ```powershell
 ./scripts/stage.ps1 -Release

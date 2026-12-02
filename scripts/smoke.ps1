@@ -2,7 +2,7 @@ param([ValidateSet('GpuOverlay','PixelOverlay','Fallback','DeviceRecovery','Life
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $app=Join-Path $AppDir 'url2spout.exe'
-$probe=if($env:URL2SPOUT_TEST_RECEIVER){$env:URL2SPOUT_TEST_RECEIVER}else{Join-Path $root 'target/webview2-native/Release/receiver.exe'}
+$probe=if($env:URL2SPOUT_TEST_RECEIVER){$env:URL2SPOUT_TEST_RECEIVER}else{Join-Path $root 'target/native/Release/receiver.exe'}
 if (!(Test-Path $app)) { throw 'Build the verification client with ./scripts/stage.ps1 -Release -Verification' }
 $testRoot=if($env:URL2SPOUT_TEST_ROOT){$env:URL2SPOUT_TEST_ROOT}else{Join-Path $root 'target/smoke'}
 $testProfile=Join-Path $testRoot ([Guid]::NewGuid().ToString('N'))
@@ -12,11 +12,15 @@ $env:URL2SPOUT_PROFILE=$testProfile
 $env:URL2SPOUT_TEST_FILE=(Resolve-Path (Join-Path $root 'tests/fixtures/overlay.html')).Path
 $env:URL2SPOUT_TEST_NAME=$name
 $env:URL2SPOUT_FRAME_MODE=$Case
+$isCef=Test-Path (Join-Path $AppDir 'libcef.dll')
+if($isCef -and $Case -eq 'DeviceRecovery'){throw 'DeviceRecovery exercises the WebView2 device-removal handler.'}
 $server=$null
 function Run-Checks([string]$mode) {
     $env:URL2SPOUT_CASE=$mode
     $opts=@{FilePath=$app;WindowStyle='Hidden';PassThru=$true}
-    if($mode -eq 'Fallback'){$env:URL2SPOUT_TEST_CAPTURE_UNAVAILABLE=1}
+    if($mode -eq 'Fallback'){
+        if($isCef){$opts.ArgumentList='--disable-gpu'}else{$env:URL2SPOUT_TEST_CAPTURE_UNAVAILABLE=1}
+    }
     if($mode -eq 'DeviceRecovery'){$env:URL2SPOUT_TEST_DEVICE_LOSS=1}
     $p=Start-Process @opts
     try {
@@ -38,7 +42,14 @@ function Run-Checks([string]$mode) {
         if (!(Test-Path "$testProfile/ready")){throw "Sender did not become ready (exit $($p.ExitCode))"}
         & $probe $name
         if ($LASTEXITCODE) {throw "Receiver check failed, profile at $testProfile"}
-        $status=Get-Content "$testProfile/sender-status.txt"
+        $statusFile=Join-Path $testProfile 'sender-status.txt'
+        $deadline=(Get-Date).AddSeconds(5)
+        do {
+            $status=if(Test-Path $statusFile){Get-Content -Raw -LiteralPath $statusFile}
+            if($status){break}
+            Start-Sleep -Milliseconds 50
+        } while((Get-Date) -lt $deadline -and !$p.HasExited)
+        if(!$status){throw "$mode returned no sender status"}
         $expected=if($mode -in 'PixelOverlay','Fallback'){2}else{1}
         if($status -notlike "path=$expected *"){throw "Unexpected delivery: $status"}
         Write-Output "$mode | $status"

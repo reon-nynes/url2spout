@@ -1,17 +1,20 @@
-param([string]$Executable=(Join-Path (Split-Path $PSScriptRoot) 'target/url2spout-webview2-portable.exe'),[switch]$KeepArtifacts)
+param([string[]]$Executable,[switch]$KeepArtifacts)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
-$receiver=Join-Path $root 'target/webview2-native/Release/receiver.exe'
+$receiver=Join-Path $root 'target/native/Release/receiver.exe'
 if(!(Test-Path $receiver)){throw 'Build the verification receiver first.'}
+if(!$Executable){
+    $Executable=@('cef','webview2') | ForEach-Object {Join-Path $root "target/url2spout-$_-portable.exe"}
+}
+Add-Type -Path "$root/tests/support/AppWindow.cs"
+$uiHash=$null
 $work=Join-Path $env:TEMP ('url2spout portable '+[Guid]::NewGuid().ToString('N'))
 $delivery=New-Item -Type Directory -Force "$work/单文件"
 $profile=New-Item -Type Directory -Force "$work/profile"
 $exe=Join-Path $delivery.FullName '直播输出.exe'
-Copy-Item -LiteralPath $Executable -Destination $exe
 $sender="Portable-$PID"
 $fixture=(Resolve-Path "$root/tests/fixtures/overlay.html").Path
 @{version=1;language='zh-CN';sources=@(@{id=1;label='演播室字幕';name=$sender;address=$fixture;css='';canvas=@{width=1920;height=1080;fps=30;scale=1}});autostart=$true;last_running=@(1)} | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM "$profile/sources.json"
-Add-Type -Path "$root/tests/support/AppWindow.cs"
 $localBefore=$env:LOCALAPPDATA
 $profileBefore=$env:URL2SPOUT_PROFILE
 $passed=$false
@@ -19,41 +22,67 @@ try{
     $env:LOCALAPPDATA=Join-Path $work 'Local AppData'
     $env:URL2SPOUT_PROFILE=$profile.FullName
     $runtimeRoot=Join-Path $env:LOCALAPPDATA 'url2spout/runtime'
-    foreach($mode in 'cold','warm','repair'){
-        if($mode -eq 'repair'){Remove-Item -LiteralPath (Join-Path $runtime 'url2spout_ui.dll')}
-        $launcher=Start-Process $exe -WorkingDirectory $delivery -PassThru -WindowStyle Hidden
-        if(!$launcher.WaitForExit(120000) -or $launcher.ExitCode -ne 0){throw "Launcher failed during $mode run"}
-        $ready=@(Get-ChildItem -LiteralPath $runtimeRoot -Recurse -Force -File -Filter '.ready')
-        if($ready.Count -ne 1){throw 'Expected a single completed runtime'}
-        $runtime=$ready[0].DirectoryName
-        if($mode -eq 'cold'){$initialTime=$ready[0].LastWriteTimeUtc}
-        if($mode -eq 'warm' -and $ready[0].LastWriteTimeUtc -ne $initialTime){throw 'Warm launch extracted twice'}
-        if(!(Test-Path -LiteralPath "$runtime/url2spout_ui.dll")){throw 'Missing unpacked UI library'}
-        $end=(Get-Date).AddSeconds(60)
-        $window=[IntPtr]::Zero
-        do{
-            foreach($child in Get-Process -Name url2spout -ErrorAction SilentlyContinue){
-                if($child.Path -ne (Join-Path $runtime 'url2spout.exe')){continue}
-                $window=[AppWindow]::Find($child.Id)
-                if($window -ne [IntPtr]::Zero){$app=$child;break}
+    $priorRuntimes=@()
+    foreach($package in $Executable){
+        Write-Output "Testing $(Split-Path $package -Leaf)"
+        Copy-Item -LiteralPath $package -Destination $exe -Force
+        foreach($mode in 'cold','warm','repair'){
+            if($mode -eq 'repair'){Remove-Item -LiteralPath (Join-Path $runtime 'url2spout_ui.dll')}
+            $launcher=Start-Process $exe -WorkingDirectory $delivery -PassThru -WindowStyle Hidden
+            if(!$launcher.WaitForExit(120000) -or $launcher.ExitCode -ne 0){throw "Launcher failed during $mode run"}
+            if($mode -eq 'cold'){
+                $ready=@(Get-ChildItem -LiteralPath $runtimeRoot -Recurse -Force -File -Filter '.ready' |
+                    Where-Object DirectoryName -NotIn $priorRuntimes)
+                if($ready.Count -ne 1){throw 'Each edition must extract into its own runtime directory'}
+                $runtime=$ready[0].DirectoryName
+                $initialTime=$ready[0].LastWriteTimeUtc
+                $hash=(Get-FileHash -LiteralPath "$runtime/url2spout_ui.dll").Hash
+                if($uiHash -and $uiHash -ne $hash){throw 'The portable editions contain different Rust UI libraries'}
+                $uiHash=$hash
+                $hasCef=Test-Path -LiteralPath "$runtime/libcef.dll"
+                switch(Split-Path $package -Leaf){
+                    'url2spout-cef-portable.exe' {if(!$hasCef){throw 'CEF runtime missing from the CEF edition'}}
+                    'url2spout-webview2-portable.exe' {if($hasCef){throw 'CEF runtime found in the WebView2 edition'}}
+                }
             }
-            if($window -eq [IntPtr]::Zero){Start-Sleep -Milliseconds 150}
-        }while($window -eq [IntPtr]::Zero -and (Get-Date) -lt $end)
-        if($window -eq [IntPtr]::Zero){throw 'Native desktop did not open'}
-        try{
-            & $receiver $sender
-            if($LASTEXITCODE){throw 'External Spout pixel check failed'}
-        }finally{
-            $null=[AppWindow]::PostMessage($window,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
-            if(!$app.WaitForExit(15000)){throw 'Native desktop did not exit cleanly'}
+            if($mode -eq 'warm' -and (Get-Item -Force -LiteralPath "$runtime/.ready").LastWriteTimeUtc -ne $initialTime){throw 'Warm launch extracted twice'}
+            if(!(Test-Path -LiteralPath "$runtime/url2spout_ui.dll")){throw 'Missing unpacked UI library'}
+            $end=(Get-Date).AddSeconds(60)
+            $window=[IntPtr]::Zero
+            do{
+                foreach($child in Get-Process -Name url2spout -ErrorAction SilentlyContinue){
+                    if($child.Path -ne (Join-Path $runtime 'url2spout.exe')){continue}
+                    $window=[AppWindow]::Find($child.Id)
+                    if($window -ne [IntPtr]::Zero){
+                        $app=$child
+                        # Retain a handle so its exit code is available after the process terminates.
+                        $null=$app.Handle
+                        break
+                    }
+                }
+                if($window -eq [IntPtr]::Zero){Start-Sleep -Milliseconds 150}
+            }while($window -eq [IntPtr]::Zero -and (Get-Date) -lt $end)
+            if($window -eq [IntPtr]::Zero){throw 'Native desktop did not open'}
+            try{
+                & $receiver $sender
+                if($LASTEXITCODE){throw 'External Spout pixel check failed'}
+            }finally{
+                $null=[AppWindow]::PostMessage($window,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
+                if(!$app.WaitForExit(15000)){throw 'Native desktop did not exit within 15 seconds'}
+                if($app.ExitCode -ne 0){throw "Native desktop PID $($app.Id) exited with code [$($app.ExitCode)]"}
+            }
+            $saved=Get-Content -Raw "$profile/sources.json" | ConvertFrom-Json
+            if($saved.language -ne 'zh-CN' -or $saved.sources[0].label -ne '演播室字幕' -or $saved.sources[0].name -ne $sender){throw 'Source identity or language was lost'}
+            if(@(Get-ChildItem -LiteralPath $delivery -Force).Count -ne 1){throw 'Unexpected files beside the launcher'}
+            Write-Output "PASS $mode launch, single-file delivery, Chinese profile, Spout transparency and motion"
         }
-        $saved=Get-Content -Raw "$profile/sources.json" | ConvertFrom-Json
-        if($saved.language -ne 'zh-CN' -or $saved.sources[0].label -ne '演播室字幕' -or $saved.sources[0].name -ne $sender){throw 'Source identity or language was lost'}
-        if(@(Get-ChildItem -LiteralPath $delivery -Force).Count -ne 1){throw 'Unexpected files beside the launcher'}
-        Write-Output "PASS $mode launch, single-file delivery, Chinese profile, Spout transparency and motion"
+        $priorRuntimes+=$runtime
+        foreach($dir in $priorRuntimes){
+            if(!(Test-Path -LiteralPath "$dir/.ready")){throw 'An edition displaced a previously extracted runtime'}
+        }
     }
     $passed=$true
-    if($KeepArtifacts){Write-Output "Test runtime: $runtime"}
+    if($KeepArtifacts){Write-Output "Test directory: $work"}
 }finally{
     $env:LOCALAPPDATA=$localBefore
     $env:URL2SPOUT_PROFILE=$profileBefore

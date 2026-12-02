@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <d3dcompiler.h>
 #include <stdexcept>
+#include <thread>
 
 static void check(HRESULT result, const char *operation) {
   if (FAILED(result)) {
@@ -12,13 +13,31 @@ static void check(HRESULT result, const char *operation) {
     throw std::runtime_error(message);
   }
 }
-Graphics::Graphics(const std::string &name) {
-  check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                          D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
-                          D3D11_SDK_VERSION, &device, nullptr, &context),
-        "Create D3D11 device");
+Graphics::Graphics(const std::string &name) : requested_name(name) {
+  use_device(nullptr);
+}
+void Graphics::use_device(ID3D11Device *selected) {
+  sender.CloseDirectX11();
+  context.Reset();
+  device.Reset();
+  completed.Reset();
+  frame.Reset();
+  output.Reset();
+  thumbnail.Reset();
+  staging.Reset();
+  vertex.Reset();
+  pixel.Reset();
+  sampler.Reset();
+  if (selected) {
+    device = selected;
+    device->GetImmediateContext(&context);
+  } else
+    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                            D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                            D3D11_SDK_VERSION, &device, nullptr, &context),
+          "Create D3D11 device");
   if (!sender.OpenDirectX11(device.Get()) ||
-      !sender.SetSenderName(name.c_str()))
+      !sender.SetSenderName(requested_name.c_str()))
     throw std::runtime_error("Unable to initialize Spout sender");
   sender.SetSenderFormat(DXGI_FORMAT_B8G8R8A8_UNORM);
 }
@@ -43,6 +62,57 @@ void Graphics::texture(ComPtr<ID3D11Texture2D> &target, unsigned w, unsigned h,
   check(device->CreateTexture2D(&desc, nullptr, &next),
         "Allocate frame texture");
   target = std::move(next);
+}
+void Graphics::gpu(HANDLE handle, unsigned width, unsigned height) {
+  ComPtr<ID3D11Device1> device1;
+  check(device.As(&device1), "Query D3D11.1");
+  ComPtr<ID3D11Texture2D> source;
+  HRESULT opened = device1->OpenSharedResource1(handle, IID_PPV_ARGS(&source));
+  // Hybrid laptops can place Chromium on a different physical adapter.
+  if (FAILED(opened) && !frame) {
+    ComPtr<IDXGIFactory1> factory;
+    check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)),
+          "Enumerate display adapters");
+    for (UINT i = 0;; ++i) {
+      ComPtr<IDXGIAdapter1> adapter;
+      if (factory->EnumAdapters1(i, &adapter) != S_OK)
+        break;
+      ComPtr<ID3D11Device> candidate;
+      if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN,
+                                   nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                   nullptr, 0, D3D11_SDK_VERSION, &candidate,
+                                   nullptr, nullptr)))
+        continue;
+      ComPtr<ID3D11Device1> other;
+      if (FAILED(candidate.As(&other)))
+        continue;
+      opened = other->OpenSharedResource1(handle, IID_PPV_ARGS(&source));
+      if (SUCCEEDED(opened)) {
+        use_device(candidate.Get());
+        break;
+      }
+    }
+  }
+  check(opened, "Open Chromium texture on available D3D11 adapters");
+  if (!completed) {
+    D3D11_QUERY_DESC query{D3D11_QUERY_EVENT, 0};
+    check(device->CreateQuery(&query, &completed), "Create copy fence");
+  }
+  D3D11_TEXTURE2D_DESC desc{};
+  source->GetDesc(&desc);
+  width = width ? std::min(width, desc.Width) : desc.Width;
+  height = height ? std::min(height, desc.Height) : desc.Height;
+  texture(frame, width, height, desc.Format);
+  D3D11_BOX area{0, 0, 0, width, height, 1};
+  context->CopySubresourceRegion(frame.Get(), 0, 0, 0, 0, source.Get(), 0,
+                                 &area);
+  context->End(completed.Get());
+  context->Flush();
+  HRESULT result;
+  while ((result = context->GetData(completed.Get(), nullptr, 0,
+                                    D3D11_ASYNC_GETDATA_DONOTFLUSH)) == S_FALSE)
+    std::this_thread::yield();
+  check(result, "Complete Chromium texture copy");
 }
 void Graphics::pixels(const void *data, unsigned w, unsigned h) {
   texture(frame, w, h, DXGI_FORMAT_B8G8R8A8_UNORM);

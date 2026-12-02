@@ -1,10 +1,19 @@
 # url2spout
 
-A Windows x64 desktop app that turns web overlays into independent Spout2 video sources. The Rust and egui controls manage one WebView2 page per active source. Windows Graphics Capture takes frames from each page’s composition visual on the Spout sender’s Direct3D 11 device. If visual capture is unavailable, the host can upload pixels captured from the browser. Both paths require a D3D11-capable adapter.
+A Windows x64 desktop app that turns web overlays into independent Spout2 video sources. Both Windows x64 editions use the same Rust/egui controls and D3D11 Spout publisher. Each running URL or local HTML page has its own sender.
 
 ## Run
 
-Install the [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if your PC lacks it. The app uses the shared Windows runtime. Double-click **url2spout-webview2-portable.exe**. The first launch verifies and expands its embedded runtime into `%LOCALAPPDATA%\url2spout\runtime\<payload-hash>`. Later launches reuse that build. One file is sufficient for distribution. The runtime cache, source settings and browser profile live on each Windows account. Each update has its own runtime directory. The folder distribution is also available as a ZIP. Extract its full contents before starting `url2spout.exe`.
+Choose one portable executable.
+
+| Edition | Executable | Browser |
+| --- | --- | --- |
+| WebView2 | **url2spout-webview2-portable.exe** | Smaller download. Uses the installed Microsoft Edge WebView2 Evergreen Runtime. |
+| CEF | **url2spout-cef-portable.exe** | Includes its pinned Chromium runtime. Works without a WebView2 installation. |
+
+Double-click the executable. The first launch verifies and expands its embedded runtime into `%LOCALAPPDATA%\url2spout\runtime\<payload-hash>`. Later launches reuse that build. One file is sufficient for distribution. The runtime cache, source settings and browser profile live on each Windows account. Each update has its own runtime directory. The folder distribution is also available as a ZIP. Extract its full contents before starting `url2spout.exe`.
+
+The WebView2 edition requires the [Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 
 Choose **Settings → Language → 简体中文** to switch immediately. The app remembers the choice. Source labels and sender names remain exactly as entered. The Windows file chooser follows the Windows display language.
 
@@ -15,29 +24,29 @@ Choose **Settings → Language → 简体中文** to switch immediately. The app
 
 Sources default to 1920 × 1080 at 24 fps. The status bar reports the active frame path and successful publication count. For a laptop with multiple GPUs, configure the receiving application to use the same adapter as the sender. Animated pages, canvas size and the number of active sources determine rendering cost.
 
-The app saves settings in the current user's Local AppData folder under `url2spout/sources.json`. WebView2 keeps cookies and site storage in a separate `url2spout/WebView2` folder. Existing CEF users keep their sources, CSS and settings and may need to sign in to overlays again. **Clear browser cache** clears cached resources. Saved source URLs can include private tokens, so treat a shared settings file as sensitive.
+The app saves settings in the current user's Local AppData folder under `url2spout/sources.json`. Both editions read this settings file. They keep cookies and site storage in their own browser profiles (`url2spout/Chromium` and `url2spout/WebView2`), so you may need to sign in once per edition. **Clear browser cache** clears cached resources. Saved source URLs can include private tokens, so treat a shared settings file as sensitive.
 
 ## 中文快速开始
 
-1. 请先确认系统已安装 Microsoft Edge WebView2 Evergreen 运行时，然后双击 **url2spout-webview2-portable.exe**，首次启动时会在当前用户的本地应用数据目录解压运行文件。打开 **Settings → Language**，选择 **简体中文**。
+1. 已安装 Microsoft Edge WebView2 Evergreen 运行时的电脑可使用 **url2spout-webview2-portable.exe**。也可选择自带 Chromium 的 **url2spout-cef-portable.exe**。双击所选程序，首次启动时会在当前用户的本地应用数据目录解压运行文件。打开 **Settings → Language**，选择 **简体中文**。
 2. 点击 **添加来源**，输入网址或选择本地 HTML 文件。在 **属性** 中设置输出尺寸、帧率、网页缩放和自定义 CSS，然后点击 **应用更改**。窗口较窄时，可从预览上方打开 **属性**。
 3. 点击 **开始输出**，在接收软件中选择预览下方显示的 **Spout 发送端**。**隐藏预览** 仅关闭本地预览，**全部暂停** 会冻结所有活动输出。
 
 ## Build and test
 
-Use PowerShell 7, Rust's stable x64 MSVC toolchain, Visual Studio 2022 Build Tools with Desktop development with C++, Windows SDK 10.0.26100 or newer, CMake, Git, curl and tar. The staging script uses the pinned WebView2 SDK from the local NuGet cache or downloads it, then checks out the pinned Spout SDK into `target/deps`.
+Use PowerShell 7, Rust's stable x64 MSVC toolchain, Visual Studio 2022 Build Tools with Desktop development with C++, Windows SDK 10.0.26100 or newer, CMake, Git, curl and tar. The staging script fetches the pinned CEF distribution, WebView2 SDK and Spout SDK. It reuses a matching WebView2 SDK from the local NuGet cache.
 
 ```powershell
 ./scripts/stage.ps1 -Release
-./dist-webview2/url2spout.exe
 ```
 
-The release build produces `target/url2spout-webview2-portable.exe` and `target/url2spout-webview2-windows-x64.zip`. The independent Rust launcher is built from `portable/Cargo.toml`. It requires Rust 1.89 or later. The ZIP and single-file executable include WebView2 SDK, Spout and Noto Sans SC notices. Both use the installed Evergreen Runtime.
+One release build creates **both** portable executables in `target/` and matching `url2spout-cef-windows-x64.zip` and `url2spout-webview2-windows-x64.zip` folder distributions. The unpacked apps are in `dist-cef/` and `dist-webview2/`. CMake builds a shared Spout graphics library and two native hosts. The staging script builds the Rust UI DLL once and packages it with each host, its runtime files and license notices. The portable launcher requires Rust 1.89 or later.
 
 ```powershell
 cargo test --locked
 ./scripts/stage.ps1 -Release -Verification
 ./scripts/smoke.ps1 -Case GpuOverlay
+./scripts/smoke.ps1 -Case GpuOverlay -AppDir ./target/cef-verification
 ./scripts/smoke.ps1 -Case PixelOverlay
 ./scripts/smoke.ps1 -Case Fallback
 ./scripts/smoke.ps1 -Case DeviceRecovery

@@ -2,7 +2,7 @@ param([int]$Seconds=60,[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'di
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $report=Join-Path $root 'target/benchmark.csv'
-$probe=Join-Path $root 'target/webview2-native/Release/receiver.exe'
+$probe=Join-Path $root 'target/native/Release/receiver.exe'
 $app=Join-Path $AppDir 'url2spout.exe'
 $fixture=(Resolve-Path "$root/tests/fixtures/overlay.html").Path
 $results=@()
