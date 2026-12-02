@@ -5,6 +5,7 @@ use crate::{
     native::Api,
     runtime::Runtime,
     source::{Canvas, Source},
+    source_row::{source_state, RowAction, RowIcons},
     transform,
     tray::Tray,
 };
@@ -52,7 +53,8 @@ struct App {
     new_address: String,
     settings: bool,
     properties: bool,
-    delete: bool,
+    delete_target: Option<u64>,
+    row_icons: RowIcons,
     notice: String,
     tray: Option<Tray>,
     hidden: bool,
@@ -108,7 +110,8 @@ impl App {
             new_address: String::new(),
             settings: false,
             properties: false,
-            delete: false,
+            delete_target: None,
+            row_icons: RowIcons::new(ctx),
             notice,
             tray: None,
             hidden: false,
@@ -164,7 +167,7 @@ impl App {
         self.preview = None;
         self.last_preview = None;
         self.next_preview = Instant::now();
-        self.delete = false;
+        self.delete_target = None;
     }
     fn toggle(&mut self, id: u64) {
         if self.runtime.active.contains_key(&id) {
@@ -174,8 +177,10 @@ impl App {
                 self.notice = e;
             }
         }
-        self.last_preview = None;
-        self.preview = None;
+        if self.selected == Some(id) {
+            self.last_preview = None;
+            self.preview = None;
+        }
     }
     fn apply(&mut self) {
         let Some(new) = self.draft.clone() else {
@@ -275,61 +280,31 @@ impl App {
                     self.adding = true;
                 }
                 ui.add_space(6.);
-                let mut pick = None;
+                let mut action = None;
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for s in &self.config.sources {
-                        let active = self.runtime.active.get(&s.id);
-                        let (state, color) = source_state(ui, l, active);
-                        let selected = self.selected == Some(s.id);
-                        let mut job = egui::text::LayoutJob::default();
-                        job.append(
-                            &s.label,
-                            0.,
-                            egui::TextFormat::simple(
-                                egui::FontId::proportional(15.),
-                                ui.visuals().strong_text_color(),
-                            ),
-                        );
-                        job.append(
-                            &format!("\n●  {state}"),
-                            0.,
-                            egui::TextFormat::simple(egui::FontId::proportional(12.), color),
-                        );
-                        job.append(
-                            &format!("   {} × {}", s.canvas.width, s.canvas.height),
-                            0.,
-                            egui::TextFormat::simple(
-                                egui::FontId::proportional(12.),
-                                appearance::muted(ui),
-                            ),
-                        );
-                        let response = ui.add(
-                            egui::Button::new("")
-                                .selected(selected)
-                                .min_size(egui::vec2(ui.available_width(), 52.)),
-                        );
-                        response.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::WidgetType::Button,
-                                true,
-                                selected,
-                                &s.label,
-                            )
-                        });
-                        let galley = ui.fonts(|fonts| fonts.layout_job(job));
-                        let bounds = response.rect.shrink2(egui::vec2(9., 3.));
-                        let pos =
-                            egui::pos2(bounds.left(), bounds.center().y - galley.size().y / 2.);
-                        ui.painter()
-                            .with_clip_rect(bounds.intersect(ui.clip_rect()))
-                            .galley(pos, galley, ui.visuals().text_color());
-                        if response.on_hover_text(&s.label).clicked() {
-                            pick = Some(s.id);
+                        if let Some(clicked) = self.row_icons.row(
+                            ui,
+                            l,
+                            s,
+                            self.runtime.active.get(&s.id),
+                            self.selected == Some(s.id),
+                        ) {
+                            action = Some(clicked);
                         }
                     }
                 });
-                if let Some(id) = pick {
-                    self.select(Some(id));
+                match action {
+                    Some(RowAction::Select(id)) => self.select(Some(id)),
+                    Some(RowAction::Playback(id)) => {
+                        if let Some(active) = self.runtime.active.get(&id) {
+                            self.runtime.set_paused(id, !active.paused);
+                        } else {
+                            self.toggle(id);
+                        }
+                    }
+                    Some(RowAction::Delete(id)) => self.delete_target = Some(id),
+                    None => {}
                 }
             });
     }
@@ -380,7 +355,7 @@ impl App {
                         ui.close_menu();
                     }
                     if ui.button(l.t("Delete…", "删除…")).clicked() {
-                        self.delete = true;
+                        self.delete_target = Some(id);
                         ui.close_menu();
                     }
                 });
@@ -717,27 +692,32 @@ impl App {
                 });
             self.adding &= open;
         }
-        if self.delete {
+        if let Some(id) = self.delete_target {
             egui::Window::new(l.t("Delete this source?", "删除此来源？"))
                 .id("delete-source".into())
                 .collapsible(false)
                 .resizable(false)
                 .show(ctx, |ui| {
+                    if let Some(source) = self.config.sources.iter().find(|s| s.id == id) {
+                        ui.strong(&source.label);
+                    }
                     ui.label(l.t(
                         "Its output will stop and its saved settings will be removed.",
                         "删除后将停止输出，并移除此来源的设置。",
                     ));
                     ui.horizontal(|ui| {
                         if ui.button(l.t("Cancel", "取消")).clicked() {
-                            self.delete = false;
+                            self.delete_target = None;
                         }
                         if ui.button(l.t("Delete source", "删除来源")).clicked() {
-                            if let Some(id) = self.selected {
-                                self.runtime.stop(id);
-                                self.config.sources.retain(|s| s.id != id);
+                            self.delete_target = None;
+                            self.runtime.stop(id);
+                            self.config.sources.retain(|s| s.id != id);
+                            self.config.last_running.retain(|running| *running != id);
+                            if self.selected == Some(id) {
                                 self.select(self.config.sources.first().map(|s| s.id));
-                                self.save();
                             }
+                            self.save();
                         }
                     });
                 });
@@ -944,22 +924,6 @@ fn html_file(l: Language) -> Option<String> {
         .add_filter("HTML", &["html", "htm"])
         .pick_file()
         .map(|p| p.to_string_lossy().into_owned())
-}
-fn source_state(
-    ui: &egui::Ui,
-    l: Language,
-    active: Option<&crate::runtime::Active>,
-) -> (&'static str, Color32) {
-    match active {
-        None => (l.t("Stopped", "已停止"), appearance::muted(ui)),
-        Some(a) if a.stats.failed != 0 => (l.t("Error", "错误"), ui.visuals().error_fg_color),
-        Some(a) if a.paused => (l.t("Paused", "已暂停"), ui.visuals().warn_fg_color),
-        Some(a) if a.stats.frames == 0 => (l.t("Loading", "加载中"), appearance::muted(ui)),
-        Some(_) => (
-            l.t("Live", "输出中"),
-            appearance::accent(ui.visuals().dark_mode),
-        ),
-    }
 }
 fn canvas(ui: &mut egui::Ui, c: &mut Canvas, l: Language) {
     let hint = appearance::muted(ui);

@@ -1,0 +1,264 @@
+use crate::{appearance, language::Language, runtime::Active, source::Source};
+use eframe::egui::{self, Color32, Rect, Response, TextureHandle, Ui, Vec2};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RowAction {
+    Select(u64),
+    Playback(u64),
+    Delete(u64),
+}
+
+pub struct RowIcons {
+    play: TextureHandle,
+    pause: TextureHandle,
+    trash: TextureHandle,
+}
+
+impl RowIcons {
+    pub fn new(ctx: &egui::Context) -> Self {
+        fn load(ctx: &egui::Context, name: &str, bytes: &[u8]) -> TextureHandle {
+            let icon = eframe::icon_data::from_png_bytes(bytes).expect("bundled Coolicons PNG");
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [icon.width as usize, icon.height as usize],
+                &icon.rgba,
+            );
+            ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
+        }
+        Self {
+            play: load(ctx, "play", include_bytes!("../assets/coolicons/play.png")),
+            pause: load(
+                ctx,
+                "pause",
+                include_bytes!("../assets/coolicons/pause.png"),
+            ),
+            trash: load(
+                ctx,
+                "trash-full",
+                include_bytes!("../assets/coolicons/trash-full.png"),
+            ),
+        }
+    }
+
+    pub fn row(
+        &self,
+        ui: &mut Ui,
+        l: Language,
+        s: &Source,
+        active: Option<&Active>,
+        selected: bool,
+    ) -> Option<RowAction> {
+        let (_, row) = ui.allocate_space(egui::vec2(ui.available_width(), 52.));
+        let id = ui.make_persistent_id(("source-row", s.id));
+        let button_size = Vec2::splat(28.);
+        let trash_rect =
+            Rect::from_center_size(egui::pos2(row.right() - 20., row.center().y), button_size);
+        let play_rect = trash_rect.translate(egui::vec2(-30., 0.));
+        let response = ui.interact(row, id, egui::Sense::click());
+        let playback = ui.interact(play_rect, id.with("playback"), egui::Sense::click());
+        let delete = ui.interact(trash_rect, id.with("delete"), egui::Sense::click());
+        let show_actions = ui.rect_contains_pointer(row)
+            || response.has_focus()
+            || playback.has_focus()
+            || delete.has_focus();
+        let visuals = ui.style().interact_selectable(&response, selected);
+        ui.painter().rect(
+            row,
+            visuals.corner_radius,
+            visuals.weak_bg_fill,
+            visuals.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, &s.label)
+        });
+
+        let mut bounds = row.shrink2(egui::vec2(9., 3.));
+        if show_actions {
+            bounds.max.x = play_rect.left() - 4.;
+        }
+        let (state, color) = source_state(ui, l, active);
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            &s.label,
+            0.,
+            egui::TextFormat::simple(
+                egui::FontId::proportional(15.),
+                ui.visuals().strong_text_color(),
+            ),
+        );
+        job.append(
+            &format!("\n●  {state}"),
+            0.,
+            egui::TextFormat::simple(egui::FontId::proportional(12.), color),
+        );
+        job.append(
+            &format!("   {} × {}", s.canvas.width, s.canvas.height),
+            0.,
+            egui::TextFormat::simple(egui::FontId::proportional(12.), appearance::muted(ui)),
+        );
+        let galley = ui.fonts(|fonts| fonts.layout_job(job));
+        let pos = egui::pos2(bounds.left(), bounds.center().y - galley.size().y / 2.);
+        ui.painter()
+            .with_clip_rect(bounds.intersect(ui.clip_rect()))
+            .galley(pos, galley, ui.visuals().text_color());
+
+        let (icon, label) = match active {
+            None => (&self.play, l.t("Start output", "开始输出")),
+            Some(a) if a.paused => (&self.play, l.t("Resume output", "恢复输出")),
+            Some(_) => (&self.pause, l.t("Pause output", "暂停输出")),
+        };
+        if show_actions {
+            paint_button(ui, &playback, icon, ui.visuals().text_color());
+            paint_button(
+                ui,
+                &delete,
+                &self.trash,
+                if delete.hovered() || delete.has_focus() {
+                    ui.visuals().error_fg_color
+                } else {
+                    ui.visuals().text_color()
+                },
+            );
+        }
+        let delete_label = l.t("Delete source", "删除来源");
+        playback.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                format!("{label} · {}", s.label),
+            )
+        });
+        delete.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                format!("{delete_label} · {}", s.label),
+            )
+        });
+        if playback.on_hover_text(label).clicked() {
+            Some(RowAction::Playback(s.id))
+        } else if delete.on_hover_text(delete_label).clicked() {
+            Some(RowAction::Delete(s.id))
+        } else if response.on_hover_text(&s.label).clicked() {
+            Some(RowAction::Select(s.id))
+        } else {
+            None
+        }
+    }
+}
+
+fn paint_button(ui: &Ui, response: &Response, texture: &TextureHandle, color: Color32) {
+    let visuals = ui.style().interact(response);
+    ui.painter().rect(
+        response.rect,
+        4.,
+        visuals.bg_fill,
+        visuals.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().image(
+        texture.id(),
+        Rect::from_center_size(response.rect.center(), Vec2::splat(17.)),
+        Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+        color,
+    );
+}
+
+pub fn source_state(
+    ui: &egui::Ui,
+    l: Language,
+    active: Option<&Active>,
+) -> (&'static str, Color32) {
+    match active {
+        None => (l.t("Stopped", "已停止"), appearance::muted(ui)),
+        Some(a) if a.stats.failed != 0 => (l.t("Error", "错误"), ui.visuals().error_fg_color),
+        Some(a) if a.paused => (l.t("Paused", "已暂停"), ui.visuals().warn_fg_color),
+        Some(a) if a.stats.frames == 0 => (l.t("Loading", "加载中"), appearance::muted(ui)),
+        Some(_) => (
+            l.t("Live", "输出中"),
+            appearance::accent(ui.visuals().dark_mode),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{pos2, vec2, Event, PointerButton, RawInput, Shape};
+
+    #[test]
+    fn hovering_and_clicking_actions_on_an_unselected_row() {
+        let ctx = egui::Context::default();
+        let icons = RowIcons::new(&ctx);
+        let first = Source::new(1, "https://one.test", Default::default());
+        let second = Source::new(2, "https://two.test", Default::default());
+        let frame = |events, state: Option<bool>| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(240., 200.))),
+                events,
+                ..Default::default()
+            };
+            let active = state.map(|paused| Active {
+                paused,
+                stats: Default::default(),
+            });
+            let mut action = None;
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    action = icons.row(ui, Language::English, &first, None, true);
+                    action = icons
+                        .row(ui, Language::English, &second, active.as_ref(), false)
+                        .or(action.take());
+                });
+            });
+            let textures: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Mesh(m) => Some(m.texture_id),
+                    _ => None,
+                })
+                .collect();
+            (action, textures)
+        };
+        let playback = pos2(182., 89.);
+        let trash = pos2(212., 89.);
+        let outside = pos2(120., 176.);
+        let away = || vec![Event::PointerMoved(outside)];
+        let (_, hidden) = frame(away(), None);
+        assert!(!hidden.contains(&icons.trash.id()));
+        for (state, icon) in [
+            (None, &icons.play),
+            (Some(false), &icons.pause),
+            (Some(true), &icons.play),
+        ] {
+            let (_, shown) = frame(vec![Event::PointerMoved(playback)], state);
+            assert!(shown.contains(&icon.id()) && shown.contains(&icons.trash.id()));
+        }
+        for (pos, expected) in [
+            (playback, RowAction::Playback(2)),
+            (trash, RowAction::Delete(2)),
+            (pos2(40., 89.), RowAction::Select(2)),
+        ] {
+            for pressed in [true, false] {
+                let (action, _) = frame(
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                    Some(false),
+                );
+                if !pressed {
+                    assert_eq!(action.as_ref(), Some(&expected));
+                }
+            }
+            let (_, hidden) = frame(away(), Some(false));
+            assert!(!hidden.contains(&icons.trash.id()));
+        }
+    }
+}

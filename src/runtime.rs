@@ -58,12 +58,12 @@ impl Runtime {
                 self.start(old, transparent)
                     .map_err(|restore| format!("{error}. Could not restore source: {restore}"))?;
                 if paused {
-                    self.set_paused(old.id);
+                    self.set_paused(old.id, true);
                 }
                 return Err(error);
             }
             if paused {
-                self.set_paused(new.id);
+                self.set_paused(new.id, true);
             }
         } else {
             let c = new.canvas;
@@ -76,10 +76,10 @@ impl Runtime {
         }
         Ok(())
     }
-    fn set_paused(&mut self, id: u64) {
+    pub fn set_paused(&mut self, id: u64, paused: bool) {
         if let Some(active) = self.active.get_mut(&id) {
-            (self.api.pause)(id, 1);
-            active.paused = true;
+            (self.api.pause)(id, paused.into());
+            active.paused = paused;
         }
     }
 }
