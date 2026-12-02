@@ -61,6 +61,14 @@ try{
         $resolved=(Resolve-Path -LiteralPath $work).Path
         $tempDir=(Resolve-Path -LiteralPath $env:TEMP).Path
         if((Split-Path $resolved) -ne $tempDir -or (Split-Path $resolved -Leaf) -notmatch '^url2spout portable [a-f0-9]{32}$'){throw 'Unexpected test folder'}
-        Remove-Item -LiteralPath $resolved -Recurse -Force
+        # Evergreen subprocesses can briefly retain profile files after the host exits.
+        $deadline=(Get-Date).AddSeconds(15)
+        do {
+            try { Remove-Item -LiteralPath $resolved -Recurse -Force; break }
+            catch [IO.IOException] {
+                if((Get-Date) -ge $deadline){throw}
+                Start-Sleep -Milliseconds 250
+            }
+        } while(Test-Path -LiteralPath $resolved)
     }
 }
