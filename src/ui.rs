@@ -346,7 +346,15 @@ impl App {
         if *current == next {
             return Ok(());
         }
-        if !ending {
+        let stopped_replay = !record && !self.runtime.active.contains_key(&next.id);
+        let missing = if stopped_replay {
+            // Undo can restore a structurally valid document with an unavailable local file.
+            next.validate_properties()?;
+            Source::local_path(&next.resolved_url()?)?.filter(|path| !path.is_file())
+        } else {
+            None
+        };
+        if !ending && !stopped_replay {
             // A rename reopens the native page under the same source ID.
             if current.name.trim() != next.name.trim()
                 && self.placed.is_some_and(|(id, _)| id == next.id)
@@ -357,7 +365,11 @@ impl App {
             self.runtime
                 .apply(current, &next, self.session.doc.transparent)?;
         }
-        self.session.missing.remove(&current.key);
+        if let Some(path) = missing {
+            self.session.missing.insert(current.key.clone(), path);
+        } else {
+            self.session.missing.remove(&current.key);
+        }
         let before = std::mem::replace(current, next);
         if let Some(draft) = self.drafts.get_mut(&before.id) {
             merge_replayed(draft, &before, current);

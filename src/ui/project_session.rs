@@ -4,14 +4,14 @@ use crate::project::rebase_source;
 pub(super) enum PendingAction {
     New,
     Open(PreparedProject, PathBuf),
-    Import(PreparedProject),
+    Import(PreparedProject, PathBuf),
     Quit,
 }
 
 impl PendingAction {
     fn candidate(&self) -> Option<&PreparedProject> {
         match self {
-            Self::Open(p, _) | Self::Import(p) => Some(p),
+            Self::Open(p, _) | Self::Import(p, _) => Some(p),
             _ => None,
         }
     }
@@ -32,6 +32,11 @@ pub(super) enum Choice {
     Cancel,
 }
 
+enum DraftEditor {
+    Add,
+    Properties(u64),
+}
+
 enum Next {
     Wait,
     Execute,
@@ -43,6 +48,7 @@ pub(super) struct ProjectSession {
     pub(super) path: Option<PathBuf>,
     pub(super) doc: ProjectDoc,
     saved: ProjectDoc,
+    import_origin: Option<PathBuf>,
     pub(super) key: WorkspaceKey,
     pub(super) active: bool,
     pub(super) missing: BTreeMap<String, PathBuf>,
@@ -59,6 +65,7 @@ impl ProjectSession {
         Self {
             path,
             saved: doc.clone(),
+            import_origin: None,
             doc,
             key,
             active: true,
@@ -138,13 +145,16 @@ impl ProjectSession {
 }
 
 impl App {
-    fn dirty_draft(&self) -> Option<u64> {
+    fn dirty_draft(&self) -> Option<DraftEditor> {
+        if self.adding && !self.new_address.is_empty() {
+            return Some(DraftEditor::Add);
+        }
         self.session
             .doc
             .sources
             .iter()
             .find(|s| self.drafts.get(&s.id).is_some_and(|d| d != *s))
-            .map(|s| s.id)
+            .map(|s| DraftEditor::Properties(s.id))
     }
 
     pub(super) fn open_selection(
@@ -162,7 +172,7 @@ impl App {
         match candidate {
             Ok(p) => self.request_action(
                 if legacy {
-                    PendingAction::Import(p)
+                    PendingAction::Import(p, path)
                 } else {
                     PendingAction::Open(p, path)
                 },
@@ -199,12 +209,20 @@ impl App {
                 let path = self.save_destination(false);
                 self.finish_prompt_save(path, ctx);
             }
-            Next::EditDraft => {
-                if let Some(id) = self.dirty_draft() {
+            Next::EditDraft => match self.dirty_draft() {
+                Some(DraftEditor::Add) => {
+                    self.properties = false;
+                    self.settings = false;
+                    self.adding = true;
+                }
+                Some(DraftEditor::Properties(id)) => {
+                    self.adding = false;
+                    self.settings = false;
                     self.select(Some(id));
                     self.properties = true;
                 }
-            }
+                None => {}
+            },
         }
     }
     fn finish_prompt_save(&mut self, path: Option<PathBuf>, ctx: &egui::Context) {
@@ -261,9 +279,10 @@ impl App {
                 ProjectDoc::new_unnamed().map(|d| ProjectSession::active(d, None))
             }
             PendingAction::Open(p, path) => Ok(ProjectSession::active(p.doc, Some(path))),
-            PendingAction::Import(p) => ProjectDoc::new_in(p.doc.base_dir()).map(|empty| {
+            PendingAction::Import(p, origin) => ProjectDoc::new_in(p.doc.base_dir()).map(|empty| {
                 let mut session = ProjectSession::active(empty, None);
                 session.doc = p.doc;
+                session.import_origin = Some(origin);
                 session
             }),
             PendingAction::Quit => unreachable!(),
@@ -314,15 +333,40 @@ impl App {
     fn save_to(&mut self, path: &Path) -> Result<(), String> {
         let path = std::path::absolute(path).map_err(|e| e.to_string())?;
         let key = WorkspaceKey::for_path(&path)?;
-        if key == WorkspaceKey::for_path(&self.file)? {
-            return Err(self
-                .config
-                .language
-                .t(
-                    "Choose a different file to preserve the legacy configuration.",
-                    "请选择其他文件以保留旧配置。",
-                )
-                .into());
+        // Also protect the origin of an import waiting for the current project to save.
+        let pending_origin = match &self.session.pending {
+            Some(PendingAction::Import(_, origin)) => Some(origin),
+            _ => None,
+        };
+        let protected = [
+            Some(self.file.clone()),
+            Some(
+                self.file
+                    .with_file_name(crate::workspace_state::SESSION_FILE),
+            ),
+            Some(self.file.with_file_name(crate::workspace_state::VIEWS_FILE)),
+            self.session.import_origin.clone(),
+            pending_origin.cloned(),
+        ];
+        for reserved in protected.into_iter().flatten() {
+            // For a reserved file that does not exist yet, canonicalization alone
+            // cannot recover its case on Windows.
+            let same_name = cfg!(windows)
+                && path
+                    .file_name()
+                    .zip(reserved.file_name())
+                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+            let same_parent = same_name
+                && WorkspaceKey::for_path(path.parent().ok_or("Missing project directory")?)?
+                    == WorkspaceKey::for_path(
+                        reserved.parent().ok_or("Missing settings directory")?,
+                    )?;
+            if same_parent || key == WorkspaceKey::for_path(&reserved)? {
+                return Err(self.config.language.t(
+                    "Choose another project file to preserve the settings or imported configuration.",
+                    "请选择其他工程文件，以保留应用设置或导入的旧配置。",
+                ).into());
+            }
         }
         let to = path.parent().ok_or("Missing project directory")?;
         let from = self.session.doc.base_dir();
@@ -496,10 +540,14 @@ impl App {
                     }
                     Prompt::Draft => {
                         ui.label(l.t(
-                            "Some source properties have not been applied. Leave without applying these drafts?",
-                            "有尚未应用的来源属性。要放弃这些草稿并离开吗？",
+                            "Unfinished source edits will be lost if you leave. Continue without applying them?",
+                            "离开后将丢失尚未提交的来源编辑。要放弃这些草稿并继续吗？",
                         ));
-                        if ui.button(l.t("Return to properties", "返回属性")).clicked() {
+                        let back = match self.dirty_draft() {
+                            Some(DraftEditor::Add) => l.t("Return to Add source", "返回添加来源"),
+                            _ => l.t("Return to properties", "返回属性"),
+                        };
+                        if ui.button(back).clicked() {
                             choice = Some(Choice::Return);
                         }
                         if ui.button(l.t("Discard drafts and continue", "放弃草稿并继续")).clicked() {
@@ -533,6 +581,93 @@ impl App {
 mod tests {
     use super::*;
     use crate::native::test_backend::{Event, EVENTS};
+
+    #[test]
+    fn review_pending_add_address_survives_new_open_and_both_quit_paths() {
+        let (mut app, dir) = super::super::history_tests::fixture();
+        let ctx = egui::Context::default();
+        let file = dir.path().join("other.url2spout");
+        ProjectStore::write(&app.session.doc, app.session.doc.base_dir(), &file).unwrap();
+        app.change_playback(1, Playback::Playing);
+        EVENTS.with_borrow_mut(Vec::clear);
+        app.adding = true;
+        app.new_address = "https://unfinished.example".into();
+        for action in 0..4 {
+            match action {
+                0 => app.request_action(PendingAction::New, &ctx),
+                1 => app.open_selection(Some(file.clone()), false, &ctx),
+                2 => app.quit(&ctx),
+                _ => {
+                    app.hidden = true;
+                    app.request_tray_quit(&ctx);
+                }
+            }
+            assert_eq!(app.session.prompt, Some(Prompt::Draft));
+            app.resolve_prompt(Choice::Return, &ctx);
+            assert!(app.adding && !app.properties && !app.quitting && !app.hidden);
+            assert_eq!(app.new_address, "https://unfinished.example");
+            assert!(app.session.pending.is_none());
+            EVENTS.with_borrow(|e| assert!(e.is_empty()));
+        }
+    }
+
+    #[test]
+    fn review_saving_cannot_overwrite_import_origin_even_after_save_as() {
+        let (mut app, dir) = super::super::history_tests::fixture();
+        let legacy = dir.path().join("my-backup.json");
+        let mut old = Config::default();
+        old.add("https://backup.example", old.defaults);
+        old.save(&legacy).unwrap();
+        let bytes = std::fs::read(&legacy).unwrap();
+        app.open_selection(Some(legacy.clone()), true, &egui::Context::default());
+        app.save_to(&dir.path().join("import.url2spout")).unwrap();
+        assert!(app.save_to(&legacy).is_err());
+        assert_eq!(std::fs::read(legacy).unwrap(), bytes);
+        assert_eq!(app.session.path, Some(dir.path().join("import.url2spout")));
+    }
+
+    #[test]
+    fn review_reserved_profile_files_remain_unchanged_after_attempted_project_save() {
+        let (mut app, dir) = super::super::history_tests::fixture();
+        let project = dir.path().join("A.url2spout");
+        app.save_to(&project).unwrap();
+        for file in [
+            "workspace-session.json",
+            "workspace-views.json",
+            "sources.json",
+        ] {
+            let path = dir.path().join(file);
+            if !path.exists() {
+                std::fs::write(&path, "original").unwrap();
+            }
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(app.save_to(&path).is_err(), "{file} was overwritten");
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(app.session.path.as_ref(), Some(&project));
+        }
+    }
+
+    #[test]
+    fn review_undo_and_redo_repair_a_stopped_missing_source_without_native_work() {
+        let (mut app, dir) = super::super::history_tests::fixture();
+        let ctx = egui::Context::default();
+        let path = dir.path().join("project.url2spout");
+        let mut doc = ProjectDoc::new_in(dir.path()).unwrap();
+        doc.add("./gone.html", doc.defaults);
+        let key = doc.sources[0].key.clone();
+        ProjectStore::write(&doc, doc.base_dir(), &path).unwrap();
+        app.open_selection(Some(path), false, &ctx);
+        app.resolve_prompt(Choice::Continue, &ctx);
+        app.drafts.get_mut(&1).unwrap().address = "https://replacement.example".into();
+        app.apply();
+        assert!(app.session.missing.is_empty() && app.session.is_dirty());
+        app.replay(Direction::Undo).unwrap();
+        assert!(app.session.missing.contains_key(&key) && !app.session.is_dirty());
+        assert_eq!(app.drafts[&1].address, "./gone.html");
+        app.replay(Direction::Redo).unwrap();
+        assert!(app.session.missing.is_empty() && app.session.is_dirty());
+        EVENTS.with_borrow(|e| assert!(e.is_empty()));
+    }
 
     #[test]
     fn applied_edits_never_autosave_legacy_file() {

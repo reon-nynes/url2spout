@@ -14,8 +14,8 @@ use std::{
 use uuid::Uuid;
 
 const FLUSH_DELAY: Duration = Duration::from_millis(300);
-const VIEWS_FILE: &str = "workspace-views.json";
-const SESSION_FILE: &str = "workspace-session.json";
+pub(crate) const VIEWS_FILE: &str = "workspace-views.json";
+pub(crate) const SESSION_FILE: &str = "workspace-session.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViewPose {
