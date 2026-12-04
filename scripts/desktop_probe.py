@@ -110,7 +110,13 @@ def performance_counter():
     return value.value
 
 
-def mouse(hwnd, msg, x, y):
+def counter_frequency():
+    value = C.c_longlong()
+    assert C.windll.kernel32.QueryPerformanceFrequency(C.byref(value))
+    return value.value
+
+
+def mouse(hwnd, msg, x, y, *, settle=True, before_button=None):
     pt = W.POINT(x, y)
     u.ClientToScreen(hwnd, C.byref(pt))
     u.SetCursorPos(pt.x, pt.y)
@@ -131,9 +137,12 @@ def mouse(hwnd, msg, x, y):
             u.WindowFromPoint(pt),
             hwnd,
         )
+        if before_button is not None:
+            before_button()
         timestamp = performance_counter()
         u.mouse_event(2 if msg == 0x201 else 4, 0, 0, 0, 0)
-    time.sleep(0.14)
+    if settle:
+        time.sleep(0.14)
     return timestamp
 
 

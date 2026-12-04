@@ -1,14 +1,14 @@
-trial,build,engine,mode,passed,scale,hold_cpu_cores,held_samples,held_frame_ids,move_to_visible_ms,move_to_release_ms,resize_callback_ms,screen_polls,max_poll_ms,foreground_held,pixels_before_release,dib_center_rgb,dib_green_count,post_release_green,fixture
-latency-baseline-webview2-GpuOverlay,baseline,webview2,GpuOverlay,True,1.0,0.264,22,1,,1007.59,,,,,,,,,
-latency-candidate-webview2-GpuOverlay,candidate,webview2,GpuOverlay,True,1.0,0.248,22,1,77.09,1009.25,,,,,,,,,
-latency-baseline-webview2-PixelOverlay,baseline,webview2,PixelOverlay,True,1.0,0.248,21,1,,1008.19,,,,,,,,,
-latency-candidate-webview2-PixelOverlay,candidate,webview2,PixelOverlay,True,1.0,0.093,21,1,43.03,1009.8,,,,,,,,,
-latency-baseline-cef-GpuOverlay,baseline,cef,GpuOverlay,True,1.0,0.207,15,1,,1359.53,,,,,,,,,
-ship-latency-GpuOverlay,candidate,cef,GpuOverlay,True,1.0,0.203,16,1,143.32,1463.17,19.84,39,600.73,True,"{'0xf3124e': 8, '0x26b952': 31}",52b926,315752,True,
-latency-baseline-cef-PixelOverlay,baseline,cef,PixelOverlay,False,,,,,,,,,,,,,,,
-ship-latency-PixelOverlay,candidate,cef,PixelOverlay,True,1.0,0.403,17,1,110.12,1046.47,22.2,38,174.87,True,"{'0xf4124e': 6, '0x26b952': 32}",52b926,314508,True,
-ship-latency-Fallback,candidate,cef,Fallback,True,1.0,0.22,21,1,43.45,1347.97,32.44,31,767.67,True,"{'0xf4124e': 2, '0x26b952': 29}",52b926,315752,True,
-ship-repeat-1,candidate,cef,PixelOverlay,True,1.0,0.465,18,1,126.84,1412.8,27.19,36,784.72,True,"{'0xf2124e': 7, '0x26b952': 29}",52b926,315752,True,animated
-ship-repeat-2,candidate,cef,PixelOverlay,True,1.0,0.563,16,1,144.0,1110.53,37.33,46,333.38,True,"{'0xf2124e': 8, '0x26b952': 38}",52b926,315752,True,animated
-ship-repeat-3,candidate,cef,PixelOverlay,True,1.0,0.316,16,1,27.17,1432.51,12.63,29,843.21,True,"{'0xb5124e': 1, '0x26b952': 28}",52b926,315130,True,static
-ship-repeat-4,candidate,cef,PixelOverlay,True,1.0,0.387,25,1,127.96,1293.53,12.11,37,500.28,True,"{'0xb5124e': 7, '0x26b952': 30}",52b926,315752,True,static
+trial,build,passed,fixture,engine,mode,actual_path,scale,hold_cpu_cores,held_samples,held_frame_ids,move_to_visible_ms,move_to_release_ms,cpu_sample_ms,release_to_green_ms,resize_callback_ms,screen_polls,max_poll_ms,foreground_held,pixels_before_release,dib_center_rgb,dib_green_count,post_release_green
+baseline-webview2-GpuOverlay,baseline,True,animated,webview2,GpuOverlay,GpuOverlay,1.0,0.165,22,1,,1039.89,1039.89,169.26,1060.4,61,17.22,True,"{""0xbb124e"": 11, ""0xca124e"": 1, ""0xd5124e"": 17, ""0xe6124e"": 16, ""0xf6124e"": 16}",4e12bb,0,True
+baseline-webview2-PixelOverlay,baseline,True,animated,webview2,PixelOverlay,PixelOverlay,1.0,0.241,22,1,,1039.43,1039.44,169.76,1059.73,61,17.62,True,"{""0xbb124e"": 11, ""0xca124e"": 2, ""0xd4124e"": 16, ""0xe5124e"": 16, ""0xf5124e"": 16}",4e12bb,0,True
+candidate-webview2-GpuOverlay,candidate,True,animated,webview2,GpuOverlay,GpuOverlay,1.0,0.165,23,1,76.23,1040.41,1040.42,19.39,26.29,61,17.73,True,"{""0x26b952"": 57, ""0xc3124e"": 1, ""0xc4124e"": 3}",52b926,314508,True
+candidate-webview2-PixelOverlay,candidate,True,animated,webview2,PixelOverlay,PixelOverlay,1.0,0.165,22,1,42.5,1040.06,1040.08,18.94,25.18,61,20.48,True,"{""0x26b952"": 59, ""0xc2124e"": 1, ""0xc3124e"": 1}",52b926,314508,True
+baseline-cef-GpuOverlay,baseline,True,animated,cef,GpuOverlay,GpuOverlay,1.0,0.231,20,1,,1896.98,1896.98,179.58,2048.89,60,868.2,True,"{""0xbb124e"": 16, ""0xc3124e"": 16, ""0xcb124e"": 9, ""0xe3124e"": 1, ""0xf9124e"": 2, ""0xfe124e"": 16}",4e12e3,0,True
+baseline-cef-PixelOverlay,baseline,True,animated,cef,PixelOverlay,PixelOverlay,1.0,0.24,9,1,,1042.57,1042.6,183.38,,28,548.28,True,"{""0xb9124e"": 6, ""0xc9124e"": 4, ""0xf7124e"": 1, ""0xfc124e"": 17}",4e12c9,0,True
+candidate-cef-GpuOverlay,candidate,True,animated,cef,GpuOverlay,GpuOverlay,1.0,0.225,22,1,126.12,1040.79,1040.78,18.99,28.32,61,17.51,True,"{""0x26b952"": 54, ""0xf6124e"": 7}",52b926,314508,True
+candidate-cef-PixelOverlay,candidate,True,animated,cef,PixelOverlay,PixelOverlay,1.0,0.189,23,1,142.83,1489.55,1489.56,21.4,35.38,25,650.92,True,"{""0x26b952"": 17, ""0xf6124e"": 8}",52b926,315752,True
+candidate-cef-Fallback,candidate,True,animated,cef,Fallback,PixelOverlay,1.0,0.27,22,1,27.03,1040.16,1040.18,20.28,16.84,61,17.61,True,"{""0x26b952"": 60, ""0xf5124e"": 1}",52b926,315752,True
+repeat-1,candidate,True,animated,cef,PixelOverlay,PixelOverlay,1.0,0.265,12,1,127.67,1063.07,1063.08,30.05,41.72,40,234.32,True,"{""0x26b952"": 33, ""0xf4124e"": 1, ""0xf5124e"": 6}",52b926,315752,True
+repeat-2,candidate,True,animated,cef,PixelOverlay,PixelOverlay,1.0,0.298,14,1,126.07,1050.37,1050.4,42.41,21.77,25,619.83,True,"{""0x26b952"": 18, ""0xf6124e"": 7}",52b926,315752,True
+repeat-3,candidate,True,static,cef,PixelOverlay,PixelOverlay,1.0,0.164,22,1,26.72,1048.28,1048.3,12.26,11.63,61,17.42,True,"{""0x26b952"": 60, ""0xb5124e"": 1}",52b926,314508,True
+repeat-4,candidate,True,static,cef,PixelOverlay,PixelOverlay,1.0,0.164,23,1,126.49,1046.72,1046.76,22.37,10.46,61,17.72,True,"{""0x26b952"": 54, ""0xb5124e"": 7}",52b926,315752,True

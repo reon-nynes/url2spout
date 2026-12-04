@@ -15,8 +15,9 @@ from desktop_probe import (
     process_tree_ids,
     cpu_seconds,
     performance_counter,
+    counter_frequency,
 )
-from resize_timing import first_visible
+from resize_timing import first_visible, capture_path
 
 repo = Path(__file__).resolve().parents[1]
 
@@ -176,24 +177,40 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         x0, y0, x, y = initial
         print(engine, "initial", initial, observed, flush=True)
         wait(lambda: len(samples()) > 3)
+        actual_path = capture_path(
+            (profile / "metrics.tsv").read_text().splitlines()[-1], mode
+        )
         if os.getenv("URL2SPOUT_BREAKPOINT_ONLY") == "1":
+            frequency = counter_frequency()
+
+            def now():
+                return performance_counter() / frequency
+
+            cpu_samples = []
+
+            def sample_cpu():
+                start = now()
+                total = cpu_seconds(ids)
+                cpu_samples.append(((start + now()) / 2, total))
+
             ids = process_tree_ids(proc.pid)
             mouse(hwnd, 0x200, x + 1, y + 1)
             mouse(hwnd, 0x201, x + 1, y + 1)
             pt = W.POINT(x - 38, y + 20)
             u.ClientToScreen(hwnd, C.byref(pt))
-            cpu_before = cpu_seconds(ids)
+            sample_cpu()
             qpc = performance_counter()
-            moved = time.perf_counter()
+            moved = qpc / frequency
             u.SetCursorPos(pt.x, pt.y)
 
             hold = float(os.getenv("URL2SPOUT_HOLD_SECONDS", "1"))
             poll_ms = []
             pixel_values = {}
 
-            def green():
+            def green(delay=True):
                 start = time.perf_counter()
-                time.sleep(0.004)
+                if delay:
+                    time.sleep(0.004)
                 pixel = screen_color(hwnd, (x + x0) // 2, (y + y0) // 2)
                 pixel_values[hex(pixel)] = pixel_values.get(hex(pixel), 0) + 1
                 poll_ms.append(
@@ -204,8 +221,8 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
                 )
                 return pixel == 0x26B952
 
-            elapsed = first_visible(green, time.perf_counter, moved, hold)
-            while time.perf_counter() - moved < hold:
+            elapsed = first_visible(green, now, moved, hold)
+            while now() - moved < hold:
                 green()
             # Independently read the composed client area once while still held.
             frame_w, frame_h, frame = capture(hwnd)
@@ -214,16 +231,20 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
             center_rgb = frame[off : off + 3][::-1].hex()
             exact_green = frame.count(bytes.fromhex("26b952ff"))
             pixels_before_release = dict(pixel_values)
-            released = time.perf_counter()
-            cpu_cores = (cpu_seconds(ids) - cpu_before) / (released - moved)
-            up = mouse(hwnd, 0x202, x - 38, y + 20)
-            held = [r for r in sample_log() if qpc <= r[-1] < up]
-            assert len(held) > 3 and all(r[:2] == (1000, 600) for r in held), held
-            cpu_ms = round((released - moved) * 1000, 2)
             polls = len(poll_ms)
             max_poll = max(x[0] for x in poll_ms)
             focus = all(x[1] for x in poll_ms)
-            after_release = first_visible(green, time.perf_counter, released, 3)
+            up = mouse(
+                hwnd, 0x202, x - 38, y + 20, settle=False, before_button=sample_cpu
+            )
+            released = up / frequency
+            # Start observing immediately. No sleep or receiver-file access
+            # separates the button-up event and the first desktop read.
+            after_release = first_visible(lambda: green(False), now, released, 3)
+            (t0, c0), (t1, c1) = cpu_samples
+            cpu_cores = (c1 - c0) / (t1 - t0)
+            held = [r for r in sample_log() if qpc <= r[-1] < up]
+            assert len(held) > 3 and all(r[:2] == (1000, 600) for r in held), held
             layout = next(
                 (
                     round((t - moved) * 1000, 2)
@@ -237,6 +258,7 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
                     dict(
                         engine=engine,
                         mode=mode,
+                        actual_path=actual_path,
                         scale=page_scale,
                         hold_cpu_cores=round(cpu_cores, 3),
                         held_samples=len(held),
@@ -244,7 +266,11 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
                         move_to_visible_ms=None
                         if elapsed is None
                         else round(elapsed * 1000, 2),
-                        move_to_release_ms=cpu_ms,
+                        move_to_release_ms=round((released - moved) * 1000, 2),
+                        cpu_sample_ms=round((t1 - t0) * 1000, 2),
+                        release_to_green_ms=None
+                        if after_release is None
+                        else round(after_release * 1000, 2),
                         resize_callback_ms=layout,
                         screen_polls=polls,
                         max_poll_ms=round(max_poll, 2),
@@ -290,8 +316,6 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
             i = 4 * (y * width + x)
             return int.from_bytes(bgra[i : i + 3], "big")
 
-        path = (profile / "metrics.tsv").read_text().splitlines()[-1].split()[3]
-        assert path == ("1" if mode == "GpuOverlay" else "2"), (mode, path)
         baseline_reads = reads()
         time.sleep(0.4)
         assert reads() == baseline_reads

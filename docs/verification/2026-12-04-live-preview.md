@@ -8,17 +8,17 @@ Windows 11 Pro build 26200, Ryzen 7 7800X3D, RTX 5090 (driver 32.0.16.1088), 384
 
 ## From pointer move to visible CSS reflow
 
-A real Windows pointer moved the lower-right handle of a 1000 × 600, 30 fps page at page scale 1 across a CSS width breakpoint. The harness timestamps immediately before SetCursorPos, then samples a central desktop pixel through GetPixel until it turns green or one second elapses. After release both versions must show green. These are end-to-end screen samples. They include input dispatch, layout, composition and observation overhead. The comparison requested a one-second hold. Individual screen reads could extend the hold. The [raw drag samples](live-preview-2026-12-04/drag-screen-samples.csv) give the observed duration and receiver samples. The harness waits 4 ms before each screen read. Hold CPU covers the host and its browser children over the measured hold. It excludes the test driver, receiver and Windows compositor. Each cell represents one gesture, so it cannot establish a typical or worst-case latency.
+A real Windows pointer moved the lower-right handle of a 1000 × 600, 30 fps page at page scale 1 across a CSS width breakpoint. The harness timestamps immediately before SetCursorPos, then samples a central desktop pixel through GetPixel until it turns green or one second elapses. After release both versions must show green. These are end-to-end screen samples. They include input dispatch, layout, composition and observation overhead. The comparison requested a one-second hold. Individual screen reads could extend the hold. The [raw drag samples](live-preview-2026-12-04/drag-screen-samples.csv) give the observed duration and receiver samples. Before the move the harness reads the active renderer path from host metrics. During the hold it waits 4 ms before each screen read. After confirming the cursor position and foreground window, it timestamps button-up immediately before sending the Windows mouse event and polls without a fixed delay. CPU samples bracket the hold. Each process-tree CPU read is timed at its midpoint and the CPU denominator uses the interval between those midpoints, recorded separately from the pointer hold. It excludes the test driver, receiver and Windows compositor. Each cell represents one gesture, so it cannot establish a typical or worst-case latency.
 
-| Edition | Capture path | Baseline before release | Candidate move-to-visible (ms) | Hold CPU, old → new (cores) |
-| --- | --- | --- | ---: | ---: |
-| WebView2 | GpuOverlay | Still purple | 77.09 | 0.264 → 0.248 |
-| WebView2 | PixelOverlay | Still purple | 43.03 | 0.248 → 0.093 |
-| CEF | GpuOverlay | Still purple | 143.32 | 0.207 → 0.203 |
-| CEF | PixelOverlay | Post-release check timed out | 110.12 | — → 0.403 |
-| CEF | Fallback | Unmeasured | 43.45 | 0.22 |
+| Edition | Requested mode | Verified path | Baseline before release | Candidate move-to-visible (ms) | Hold CPU, old → new (cores) |
+| --- | --- | --- | --- | ---: | ---: |
+| WebView2 | GpuOverlay | GpuOverlay | Still purple | 76.23 | 0.165 → 0.165 |
+| WebView2 | PixelOverlay | PixelOverlay | Still purple | 42.5 | 0.241 → 0.165 |
+| CEF | GpuOverlay | GpuOverlay | Still purple | 126.12 | 0.231 → 0.225 |
+| CEF | PixelOverlay | PixelOverlay | Still purple | 142.83 | 0.24 → 0.189 |
+| CEF | Fallback | PixelOverlay | Unmeasured | 27.03 | 0.27 |
 
-Additional released CEF forced-pixel samples were 126.84 and 144.0 ms on the animated fixture, and 27.17 and 127.96 ms on a static page.
+Additional forced-pixel CEF samples were 127.67 and 126.07 ms on the animated fixture, and 26.72 and 126.49 ms on a static page. All four verified the pixel delivery path.
 
 ### CEF paint defect found during measurement
 
@@ -26,7 +26,7 @@ Before `7e6645d`, a forced-pixel CEF candidate sometimes stayed purple until rel
 
 A [native callback trace](live-preview-2026-12-04/cef-stale-paint-trace.csv) identified the cause. CEF delivered the green CSS layout in an old 1000 × 600 software buffer after the requested size had become 900 × 649. No correctly sized paint arrived during that hold. The size check rejected the stale buffer. Once the newly laid-out area became static, Chromium could stop producing damage. The rejected frame never reached the sender.
 
-A verification build then dropped the first eligible paint intentionally. Before the fix the screen stayed purple throughout a two-second hold. With the fix the same injected check passed five times, with first green samples at 126.27–243.43 ms. [Individual investigation runs](live-preview-2026-12-04/cef-paint-investigation.csv) include missed samples, foreground status, screenshot data where collected, and post-release results. On the old baseline one forced-pixel check also timed out waiting for green *after* release. A longer baseline repeat observed the resize callback at 3015.68 ms, after release at 3008.69 ms, and then saw green. The release-only baseline has no meaningful pre-release latency.
+A verification build then dropped the first eligible paint intentionally. Before the fix the screen stayed purple throughout a two-second hold. With the fix the same injected check passed five times, with first green samples at 126.27–243.43 ms. [Individual investigation runs](live-preview-2026-12-04/cef-paint-investigation.csv) include missed samples, foreground status, screenshot data where collected, and post-release results. On the old baseline one forced-pixel check also timed out waiting for green *after* release. An earlier three-second baseline repeat eventually showed green after release. The archived investigation used an end-of-hold sample taken before button-up and a 140 ms wait before post-release observation. Its archived intervals are labeled accordingly and do not establish an exact button-up-to-green latency. The release-only baseline has no meaningful pre-release latency.
 
 A subsequent static-page test exposed the same issue on a separate code path. Undo saved the restored 1000 × 600 dimensions, but the external receiver stayed at 900 × 649 with the old green pixels. Commit `07d3cdf` also requests an eligible paint when history or the property editor changes the viewport. An [accelerated callback trace during an OBS-backed run](live-preview-2026-12-04/cef-accelerated-paint-trace.csv) later showed the same missing eligible paint in GPU mode. The requested size was 900 × 649. Only an old 1000 × 600 callback arrived during that held drag, with no fault injection.
 

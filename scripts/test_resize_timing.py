@@ -3,6 +3,13 @@ from resize_timing import first_visible
 
 
 class TimingTests(unittest.TestCase):
+    def test_rejects_an_unexpected_capture_path(self):
+        from resize_timing import capture_path
+
+        with self.assertRaises(AssertionError):
+            capture_path("100\t1\t100\t2\t0", "GpuOverlay")
+        self.assertEqual(capture_path("100\t1\t100\t2\t0", "Fallback"), "PixelOverlay")
+
     def test_reports_first_matching_sample_after_move(self):
         ticks = iter([0, 0.010, 0.025])
         pixels = iter([False, True])

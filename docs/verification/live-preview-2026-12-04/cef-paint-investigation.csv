@@ -1,4 +1,4 @@
-trial,engine,mode,scale,hold_cpu_cores,held_samples,held_frame_ids,move_to_visible_ms,move_to_release_ms,resize_callback_ms,screen_polls,max_poll_ms,foreground_held,post_release_green,pixels_before_release,dib_center_rgb,dib_green_count
+trial,engine,mode,scale,legacy_hold_cpu_cores,held_samples,held_frame_ids,move_to_visible_ms,move_to_pre_release_sample_ms,resize_callback_ms,screen_polls,max_poll_ms,foreground_held,post_release_green,pixels_before_release,dib_center_rgb,dib_green_count
 task5-repeat-1-baseline-cef-PixelOverlay,cef,PixelOverlay,1.0,0.703,15,1,,1066.31,1848.54,45,341.51,True,False,,,
 task5-repeat-2-candidate-cef-PixelOverlay,cef,PixelOverlay,1.0,0.278,14,1,125.5,1458.74,36.8,32,767.35,True,True,,,
 task5-repeat-3-baseline-cef-PixelOverlay,cef,PixelOverlay,1.0,0.421,48,1,,3008.69,3015.68,113,733.96,True,True,,,
