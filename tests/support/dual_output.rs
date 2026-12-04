@@ -71,7 +71,36 @@ pub(super) fn check(runtime: &mut Runtime, mut a: Source, profile: &Path) -> Res
         api.snapshot(1).frames > before
     })?;
     (api.begin_resize)(1);
-    let held = api.snapshot(1).frames;
+    let mut held = api.snapshot(1).frames;
+    if api.snapshot(1).path == 2 && std::env::var_os("URL2SPOUT_TEST_DUAL_RECOVERY").is_some() {
+        // One already dispatched capture may complete when the hold begins.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let browser = api.snapshot(1).browser_frames;
+        let mut unseen = same.clone();
+        unseen.css = "#tl { background: rgb(170,85,255) !important }".into();
+        api.css(&unseen, true);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if api.snapshot(1).browser_frames != browser {
+            return Err("Hidden stream hold kept decoding browser snapshots".into());
+        }
+        (api.end_resize)(1, (&same).into(), 0);
+        wait("first post-hold publication", || {
+            api.snapshot(1).frames > held
+        })?;
+        if !api
+            .thumbnail(1, OutputView::Stream, 8, 8)
+            .is_some_and(|p| p.starts_with(&[170, 85, 255, 255]))
+        {
+            return Err("Release published the stale pre-hold browser snapshot".into());
+        }
+        api.css(&same, true);
+        wait("restored cyan before next hold", || {
+            api.thumbnail(1, OutputView::Stream, 8, 8)
+                .is_some_and(|p| p.starts_with(&[0, 255, 255, 255]))
+        })?;
+        (api.begin_resize)(1);
+        held = api.snapshot(1).frames;
+    }
     same.css.clear();
     api.css(&same, true);
     wait("held browser repaint", || {
@@ -102,17 +131,57 @@ pub(super) fn check(runtime: &mut Runtime, mut a: Source, profile: &Path) -> Res
     window.expect([255, 0, 0, 255])?;
     observe("gesture")?;
     if std::env::var_os("URL2SPOUT_TEST_DUAL_RECOVERY").is_some() {
+        // Exercise different freeze transitions on the two delivery paths.
+        let paused = api.snapshot(1).path == 2;
+        if paused {
+            runtime.set_paused(1, true);
+            a.css = "#tl {background: lime !important}".into();
+            api.css(&a, true);
+            wait("paused browser differs before device loss", || {
+                api.thumbnail(1, OutputView::Browser, 8, 8)
+                    .is_some_and(|p| p.starts_with(&[0, 255, 0, 255]))
+            })?;
+        } else {
+            placement.view = OutputView::Browser;
+            (api.place_preview)(1, window.hwnd, placement);
+            (api.begin_resize)(1);
+            (api.offer_viewport)(1, 800, 450);
+            window.expect([255, 0, 255, 255])?;
+        }
+        let before_loss = api.snapshot(1).frames;
         std::env::set_var("URL2SPOUT_TEST_DEVICE_LOSS", "1");
         wait("stream preview device recreated", || {
             profile.join("device-recovered").exists()
         })?;
+        (api.detach_preview)(1);
+        placement.view = OutputView::Stream;
+        if (api.place_preview)(1, window.hwnd, placement) == 0 {
+            return Err("Frozen stream reattachment failed".into());
+        }
+        window.expect([255, 0, 0, 255])?;
+        if api.snapshot(1).frames != before_loss
+            || !api
+                .thumbnail(1, OutputView::Stream, 8, 8)
+                .is_some_and(|p| p.starts_with(&[255, 0, 0, 255]))
+        {
+            return Err("Lost the frozen stream on device recovery".into());
+        }
+        observe("frozen-recovery")?;
+        if paused {
+            runtime.set_paused(1, false);
+        } else {
+            (api.end_resize)(1, (&next).into(), 0);
+        }
         let before = api.snapshot(1).frames;
-        a.css = "#tl { background: white !important }".into();
+        a.css = "#tl { background: rgb(255,128,0) !important }".into();
         api.css(&a, true);
         wait("recovered stream published", || {
             api.snapshot(1).frames > before
+                && api
+                    .thumbnail(1, OutputView::Stream, 8, 8)
+                    .is_some_and(|p| p.starts_with(&[255, 128, 0, 255]))
         })?;
-        window.expect([255, 255, 255, 255])?;
+        window.expect([255, 128, 0, 255])?;
         runtime.set_paused(1, true);
         a.css.clear();
         api.css(&a, true);
@@ -120,10 +189,10 @@ pub(super) fn check(runtime: &mut Runtime, mut a: Source, profile: &Path) -> Res
             api.thumbnail(1, OutputView::Browser, 8, 8)
                 .is_some_and(|p| p.starts_with(&[255, 0, 0, 255]))
         })?;
-        window.expect([255, 255, 255, 255])?;
+        window.expect([255, 128, 0, 255])?;
         if !api
             .thumbnail(1, OutputView::Stream, 8, 8)
-            .is_some_and(|p| p.starts_with(&[255, 255, 255, 255]))
+            .is_some_and(|p| p.starts_with(&[255, 128, 0, 255]))
         {
             return Err("Recovered stream lost its frozen texture".into());
         }

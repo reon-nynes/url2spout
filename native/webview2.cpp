@@ -60,6 +60,9 @@ std::string problem() {
 struct Page : std::enable_shared_from_this<Page> {
   const std::string name;
   std::unique_ptr<Graphics> gpu;
+  std::optional<FrozenFrame> frozen;
+  Clock::time_point next_backup{};
+  bool browser_thumbnail_requested = false;
   const uint64_t id;
   uint64_t generation = 0, frames = 0, revision = 0;
   unsigned w, h, fps, retries = 0;
@@ -353,10 +356,12 @@ struct Page : std::enable_shared_from_this<Page> {
     if (!gpu || !document_started || holding || awaiting_initial_paint ||
         (paused && published_document) || !pending || now < deadline)
       return;
-    if (gpu->publish(committed.stream_w, committed.stream_h)) {
+    if (auto *sent = gpu->publish(committed.stream_w, committed.stream_h)) {
       ++frames;
-      stream_display.present(gpu->preview_frame(OutputView::Stream));
+      stream_display.present(sent);
+      frozen.reset();
       published_document |= loaded;
+      remember_frozen();
       pending = false;
       const auto period = std::chrono::nanoseconds(1000000000 / fps);
       deadline = now - deadline >= period ? now + period : deadline + period;
@@ -555,6 +560,37 @@ struct Page : std::enable_shared_from_this<Page> {
       check_hresult(hr);
     }
   }
+  bool frozen_pixels() const {
+    return pixel && (holding || (paused && published_document));
+  }
+  void fresh_pixel_capture() {
+    // A snapshot issued before release might complete after it. Wait for the
+    // post-release image before publishing the committed size or resumed page.
+    ++revision;
+    have_capture = pending = fence_inflight = false;
+    next_snapshot = {};
+  }
+  void remember_frozen() noexcept {
+    // Device removal invalidates even staging textures. Keep one CPU copy at
+    // the freeze boundary. A contended sender can be sampled on a later timer
+    // tick.
+    if ((!holding && !paused) || !gpu || !frames || frozen || recovering ||
+        Clock::now() < next_backup)
+      return;
+    next_backup = Clock::now() + 100ms;
+    try {
+      frozen = gpu->save_frozen();
+    } catch (...) {
+      // Failure to back up a preview cannot turn a successful send into a
+      // failure.
+    }
+  }
+  void thaw() {
+    if (!paused && !holding && !recovering) {
+      frozen.reset();
+      next_backup = {};
+    }
+  }
   void schedule_recovery() {
     ++revision;
     // The old revision's eventual reply cannot clear this flag. Preserve
@@ -579,22 +615,33 @@ struct Page : std::enable_shared_from_this<Page> {
   }
   Clock::time_point next_device_check{};
   void tick() {
-    if (holding && offered && display.attached())
-      return;
     auto now = Clock::now();
     if (recovering) {
       if (now < retry_at)
         return;
       try {
-        gpu = std::make_unique<Graphics>(name);
+        if (!gpu)
+          gpu = std::make_unique<Graphics>(name);
+        if (frozen) {
+          if (!gpu->restore(*frozen)) {
+            retry_at = now + 50ms;
+            return;
+          }
+          gpu->with_preview(OutputView::Stream, [&](auto *image) {
+            stream_display.present(image);
+            return true;
+          });
+        }
         start_capture();
         recovering = false;
         retries = 0;
+        thaw();
 #ifdef URL2SPOUT_VERIFY
         if (injected)
           std::ofstream(profile / "device-recovered") << "ready";
 #endif
       } catch (...) {
+        gpu.reset();
         if (++retries >= 3) {
           fail("Graphics device unavailable. Stop and restart this source.");
           recovering = false;
@@ -621,6 +668,10 @@ struct Page : std::enable_shared_from_this<Page> {
         return;
       }
     }
+    remember_frozen();
+    if ((holding && offered && display.attached()) ||
+        (frozen_pixels() && !browser_thumbnail_requested))
+      return;
     if (awaiting_initial_paint) {
       if (!fence_inflight && now >= next_snapshot)
         wait_for_paint();
@@ -637,8 +688,10 @@ struct Page : std::enable_shared_from_this<Page> {
       if (needs_paint_fence) {
         if (!fence_inflight)
           wait_for_paint();
-      } else
+      } else {
+        browser_thumbnail_requested = false;
         snapshot();
+      }
     }
     publish();
   }
@@ -655,8 +708,10 @@ struct Page : std::enable_shared_from_this<Page> {
     selected = placement.view;
     try {
       if (selected == OutputView::Stream) {
-        if (!stream_display.attach(hwnd, placement, gpu->capture_device(),
-                                   gpu->preview_frame(selected)))
+        if (!gpu->with_preview(selected, [&](auto *image) {
+              return stream_display.attach(hwnd, placement,
+                                           gpu->capture_device(), image);
+            }))
           return false;
       } else {
         auto surface = compositor.CreateVisualSurface();
@@ -837,7 +892,12 @@ void close_page(uint64_t id) {
 }
 void pause_page(uint64_t id, int pause) {
   with_page(id, [=](Page &p) {
+    bool releasing_frozen_pixels =
+        p.paused && !pause && p.pixel && p.published_document;
     p.paused = pause != 0;
+    if (p.paused)
+      p.browser_thumbnail_requested = false;
+    p.remember_frozen();
     if (p.paused && !p.published_document && !p.awaiting_initial_paint) {
       ++p.revision;
       p.fence_inflight = false;
@@ -845,6 +905,9 @@ void pause_page(uint64_t id, int pause) {
       p.stop_capture();
     }
     if (!p.paused) {
+      p.thaw();
+      if (releasing_frozen_pixels)
+        p.fresh_pixel_capture();
       if (p.awaiting_initial_paint) {
         ++p.revision;
         p.fence_inflight = false;
@@ -891,6 +954,8 @@ void begin_resize(uint64_t id) {
     if (p.holding)
       return;
     p.holding = true;
+    p.remember_frozen();
+    p.browser_thumbnail_requested = false;
     p.offered = false;
   });
 }
@@ -922,6 +987,9 @@ void end_resize(uint64_t id, OutputSizes sizes, int commit) {
     if (!p.holding)
       return;
     p.holding = false;
+    p.thaw();
+    if (p.pixel && !p.offered)
+      p.fresh_pixel_capture();
     p.resize(commit ? sizes : p.committed, p.fps, p.scale, p.offered);
     p.offered = false;
   });
@@ -935,12 +1003,16 @@ void stats(uint64_t id, Stats *out) {
 }
 int preview(uint64_t id, OutputView view, unsigned w, unsigned h,
             uint8_t *data) {
-  int result = 0;
-  with_page(id, [&](Page &p) {
-    if (p.gpu)
-      result = p.gpu->preview(view, w, h, data);
-  });
-  return result;
+  try {
+    return on_sta([=] {
+      auto &p = *pages.at(id);
+      if (view == OutputView::Browser && p.frozen_pixels())
+        p.browser_thumbnail_requested = true;
+      return p.gpu ? p.gpu->preview(view, w, h, data) : 0;
+    });
+  } catch (...) {
+    return 0;
+  }
 }
 // The source visual stays untransformed. This surface samples that visual
 // in compositor space, independently of the capture pool and sender.

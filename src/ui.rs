@@ -881,9 +881,13 @@ impl App {
                         OutputView::Browser => a.stats.browser_frames,
                         OutputView::Stream => a.stats.frames,
                     };
-                    if Some((s.id, view, serial)) != self.last_preview
+                    // Demand a fresh pixel capture only for a visible frozen
+                    // browser thumbnail; there may be no first serial yet.
+                    let demand = (self.resize_owner == Some(s.id) || a.paused)
+                        && view == OutputView::Browser;
+                    if (Some((s.id, view, serial)) != self.last_preview || demand)
                         && Instant::now() >= self.next_preview
-                        && serial > 0
+                        && (serial > 0 || demand)
                     {
                         let scale = (640. / dims.x.max(dims.y)).min(1.);
                         let (w, h) = (

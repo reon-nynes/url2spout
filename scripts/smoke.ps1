@@ -1,6 +1,8 @@
 param([ValidateSet('GpuOverlay','PixelOverlay','Fallback','DeviceRecovery','Lifecycle','Profile','LiveResize','ResizeWatchdog','AdjacentSnapshot','DualOutput')][string]$Case='GpuOverlay',[switch]$FenceDeviceLoss,[ValidateSet('GpuOverlay','PixelOverlay')][Alias('LiveFrameMode')][string]$FrameMode='GpuOverlay',[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'target/webview2-verification'))
 $ErrorActionPreference='Stop'
 if ($Case -eq 'DualOutput' -and !$PSBoundParameters.ContainsKey('FrameMode')) {
+    & (Join-Path $AppDir 'graphics_check.exe')
+    if ($LASTEXITCODE) { throw 'Unexpected hidden publication GPU work' }
     foreach ($delivery in 'GpuOverlay','PixelOverlay') {
         & $PSCommandPath -Case DualOutput -FrameMode $delivery -AppDir $AppDir
     }
@@ -46,7 +48,7 @@ function Run-Checks([string]$mode) {
     try {
         $watch=[Diagnostics.Stopwatch]::StartNew()
         while (!(Test-Path "$testProfile/ready") -and !$p.HasExited -and $watch.Elapsed.TotalSeconds -lt 120){
-            foreach($phase in 'square','static','frozen','resumed','gesture'){
+            foreach($phase in 'square','static','frozen','resumed','gesture','frozen-recovery'){
                 if((Test-Path "$testProfile/dual-$phase") -and !(Test-Path "$testProfile/dual-$phase-ok")){
                     & $probe $name "dual-$phase"
                     if($LASTEXITCODE){throw "DualOutput receiver failed in $phase ($LASTEXITCODE), profile $testProfile"}

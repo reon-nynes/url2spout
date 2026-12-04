@@ -85,10 +85,10 @@ public:
     if (retry_scheduled || stopping || holding || !received ||
         (paused && (published_document || !received_document)))
       return;
-    if (graphics.publish(committed.stream_w, committed.stream_h)) {
+    if (auto *sent = graphics.publish(committed.stream_w, committed.stream_h)) {
       ++frames;
       if (selected == OutputView::Stream)
-        display.present(graphics.preview_frame(selected));
+        display.present(sent);
       published_document |= received_document;
       return;
     }
@@ -231,7 +231,7 @@ public:
       copy();
       ++browser_frames;
       if (selected == OutputView::Browser)
-        display.present(graphics.preview_frame(selected));
+        display.present(graphics.browser_frame());
 #ifdef URL2SPOUT_VERIFY
       if (!received)
         trace_repaint("eligible");
@@ -522,8 +522,10 @@ int place_preview(uint64_t id, intptr_t hwnd, Api::Placement placement) {
     return on_ui([=] {
       auto p = pages.at(id);
       p->selected = placement.view;
-      return p->display.attach(hwnd, placement, p->graphics.capture_device(),
-                               p->graphics.preview_frame(p->selected));
+      return p->graphics.with_preview(p->selected, [&](auto *image) {
+        return p->display.attach(hwnd, placement, p->graphics.capture_device(),
+                                 image);
+      });
     });
   } catch (...) {
     return 0;
@@ -540,8 +542,10 @@ int move_preview(uint64_t id, Api::Placement placement) {
                       page.display.place(*p);
                       if (page.selected != p->view) {
                         page.selected = p->view;
-                        page.display.present(
-                            page.graphics.preview_frame(p->view));
+                        page.graphics.with_preview(p->view, [&](auto *image) {
+                          page.display.present(image);
+                          return true;
+                        });
                       }
                     }
                   })))
