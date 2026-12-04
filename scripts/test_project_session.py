@@ -18,6 +18,7 @@ from urllib.parse import urljoin
 
 from desktop_controls import (
     click_control,
+    client_point,
     control,
     elements,
     file_choice,
@@ -25,7 +26,7 @@ from desktop_controls import (
     key,
     repo,
 )
-from desktop_probe import quit_app, u, wait, window_for
+from desktop_probe import mouse, quit_app, u, wait, window_for
 from project_fixture import write_project
 
 
@@ -97,9 +98,9 @@ def exercise(engine):
         u.GetCursorPos(C.byref(cursor))
         proc = probe = None
 
-        def launch():
+        def launch(test_env=env):
             nonlocal proc, hwnd
-            proc = subprocess.Popen([app], cwd=app.parent, env=env)
+            proc = subprocess.Popen([app], cwd=app.parent, env=test_env)
             hwnd = wait(lambda: window_for(proc.pid), 60)
             u.ShowWindow(hwnd, 9)
             u.SetForegroundWindow(hwnd)
@@ -177,6 +178,36 @@ def exercise(engine):
 
         hwnd = None
         try:
+            # A genuinely empty profile reaches Home without an active project.
+            home = profile / "home"
+            home.mkdir()
+            launch(dict(env, URL2SPOUT_PROFILE=str(home)))
+            control(hwnd, "Projects", seconds=60)
+            click("Settings")
+            control(hwnd, "Create or open a project to change its output settings.")
+            visible = {node["name"] for node in elements(hwnd)}
+            assert visible.isdisjoint(
+                {
+                    "Force transparent page background",
+                    "New-source defaults",
+                    "720p",
+                    "1080p",
+                }
+            ), visible
+            click("Dark theme")
+            close_square()
+            control(hwnd, "Projects")
+            quit_app(proc.pid)
+            assert proc.wait(60) == 0
+            home_state = json.loads((home / "workspace-session.json").read_bytes())
+            assert home_state["preferences"]["dark"] is False
+            assert not home_state.get("last_project") and not list(
+                home.glob("*.url2spout")
+            )
+            print(
+                f"PASS {engine} Home saved the global theme and quit without creating a project",
+                flush=True,
+            )
             launch()
             control(hwnd, original.name, seconds=60)
             for label in [
@@ -207,8 +238,103 @@ def exercise(engine):
             for s in a["sources"]:
                 assert urljoin(copy.as_uri(), s["address"]) == fixture.as_uri(), s
             assert Path(json.loads(session.read_bytes())["last_project"]) == copy
-            # A continuous receiver detects any sender loss from this point through Cancel.
-            probe = subprocess.Popen([receiver, sender, "panel"], env=env)
+
+            # Keep an independent receiver attached throughout each live scenario.
+            def start_receiver():
+                return subprocess.Popen(
+                    [receiver, sender, "panel"],
+                    env=env,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+
+            probe = start_receiver()
+            moving()
+            # There is no dirty-work prompt to protect this clean live project.
+            # Selecting valid JSON with no legacy sources must leave it alone.
+            unrelated = profile / "Other-settings.json"
+            unrelated_bytes = b'{"theme":"studio","devices":[]}'
+            unrelated.write_bytes(unrelated_bytes)
+            click("Settings")
+            # Scroll the owned Settings panel to the actual import button.
+            pos = client_point(hwnd, control(hwnd, "Dark theme"))
+            mouse(hwnd, 0x200, *pos)
+            pointer = W.POINT()
+            u.GetCursorPos(C.byref(pointer))
+            assert (
+                u.GetForegroundWindow() == hwnd and u.WindowFromPoint(pointer) == hwnd
+            )
+            u.mouse_event(0x800, 0, 0, -8 * 120, 0)
+            label = "Import legacy sources…"
+
+            def settled():
+                first = control(hwnd, label, "Button")
+                second = control(hwnd, label, "Button")
+                return (first["x"], first["y"]) == (second["x"], second["y"])
+
+            wait(settled)
+            click(label, role="Button")
+            file_choice(proc.pid, unrelated)
+            if find(hwnd, "Force transparent page background"):
+                # The settings heading scrolls offscreen. Invoke its own Close
+                # through UIA, without sending input to its offscreen rectangle.
+                subprocess.run(
+                    [
+                        "pwsh",
+                        "-NoProfile",
+                        "-Command",
+                        "Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes; "
+                        f"$root=[Windows.Automation.AutomationElement]::FromHandle([IntPtr]{hwnd}); "
+                        "$c=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Close'); "
+                        "$b=$root.FindFirst([Windows.Automation.TreeScope]::Descendants,$c); "
+                        "$b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); "
+                        "if(!$?){exit 1}",
+                    ],
+                    check=True,
+                    timeout=10,
+                )
+                wait(lambda: not find(hwnd, "Force transparent page background"))
+            diagnostic(unrelated.name, "expected a legacy sources array")
+            control(hwnd, copy.name)
+            assert (
+                copy.read_bytes() == saved_copy
+                and unrelated.read_bytes() == unrelated_bytes
+            )
+            assert Path(json.loads(session.read_bytes())["last_project"]) == copy
+            moving()
+            # Undo/Redo must still target the duplicate made before Save As.
+            duplicate_label = a["sources"][1]["label"]
+            saved_rows = sum(s["label"] == duplicate_label for s in a["sources"])
+
+            def visible_rows():
+                return sum(
+                    e["name"] == duplicate_label and e["type"] == "ControlType.Button"
+                    for e in elements(hwnd)
+                )
+
+            assert visible_rows() == saved_rows
+            click("Undo")
+            control(hwnd, copy.name + " *")
+            assert visible_rows() == saved_rows - 1
+            click("Redo")
+            control(hwnd, copy.name)
+            assert visible_rows() == saved_rows
+            assert copy.read_bytes() == saved_copy
+            moving()
+            print(
+                f"PASS {engine} rejected unrelated JSON, kept project path, history and live 1920x1080 receiver",
+                flush=True,
+            )
+            # The legacy picker scrolls the Settings window. Start the unrelated
+            # tray/close-target checks in a new process with its default layout.
+            (profile / "panel-finished").touch()
+            assert probe.wait(6) == 0
+            quit_app(proc.pid)
+            assert proc.wait(60) == 0
+            (profile / "panel-finished").unlink()
+            (profile / "panel-receiver.csv").unlink()
+            launch()
+            control(hwnd, copy.name)
+            probe = start_receiver()
             moving()
             duplicate()
             click("Save project as")

@@ -1,0 +1,67 @@
+Windows verification hosts staged with application sources at ebbb569.
+The same Rust verification UI ran with WebView2 and CEF.
+SHA-256 of url2spout_ui.dll: be3d2a7725ffefd227f47614a3ee880d2c53d716c6e704b1ee1a62c33d91ccee
+This record precedes the later simultaneous clipboard-shortcut fix.
+
+Commands run sequentially on an exclusive desktop with disposable profiles
+python -u scripts/test_project_session.py webview2 cef
+python -u scripts/test_output_tools.py webview2 cef
+
+Home Settings allowed a global theme change, hid project output controls and
+quit cleanly. The live import case began with a clean saved project. The
+native picker selected valid JSON containing theme and devices fields but
+no sources array. The original project and selected JSON remained byte-identical.
+Undo and Redo removed and restored the pre-import duplicate. One fixed receiver
+stayed attached to the original sender and verified changing 1920x1080 pixels.
+The following unrelated tray and narrow-layout cases used a fresh host session.
+
+
+webview2 project and output suites
+Other-settings.json — Invalid import: expected a legacy sources array (missing field `sources` at line 1 column 31).
+PASS webview2 Home saved the global theme and quit without creating a project
+PASS webview2 rejected unrelated JSON, kept project path, history and live 1920x1080 receiver
+PASS webview2 project save/as/open/new, read-only save failure, hidden tray quit/cancel, continuous frames, EN/ZH, narrow close, restart
+webview2 browser=1920x1080 receiver=1008x976 challenge=7c14427697284a38a67105b4bdd904d1 stream corner release
+webview2 browser=1920x1080 receiver=1080x1080 challenge=9723877fb4964f2ea06226afe3b99779 stream corner Undo
+webview2 browser=1920x1080 receiver=1008x976 challenge=7b921ec7e48e4aa28cf3a4f7a86386c7 stream corner Redo
+webview2 Browser output delivery=1 direct=0 thumbnail reads=1
+webview2 Stream output delivery=1 direct=0 thumbnail reads=2
+webview2 browser=1600x1080 receiver=1080x1080 challenge=d6c333471e694508a195a8025aab339f
+webview2 browser=1600x1080 receiver=1600x1080 challenge=b5752ed704774bf796c82dd8ffdfe8ef
+webview2 browser=1920x1080 receiver=1920x1080 challenge=a0e4227bf8b54690ab63842a522b9300
+webview2 browser=1600x1080 receiver=1600x1080 challenge=a0ca538459664555a751eae091ee0d3b
+webview2 browser=1920x1080 receiver=1920x1080 challenge=58ad6bda08ab4e138e60c90639e0e011
+webview2 browser=1600x1080 receiver=1600x1080 challenge=ef89728d318c4b51b6dc7ac9bd6296bb
+webview2 browser=1600x1080 receiver=1080x1080 challenge=0baf9fbd3d7f44c6b7f212959f340f9f
+webview2 browser=1920x1080 receiver=1080x1080 challenge=9ec49903a70e4712b25958157dee5377
+webview2 browser=1080x1080 receiver=1080x1080 challenge=661dba2e060b42b4acd418b399b30d77 compact browser adopts stream
+webview2 browser=1920x1080 receiver=1080x1080 challenge=34bf7424882748219a4f8c629264226e compact sync Undo
+webview2 browser=1920x1080 receiver=1920x1080 challenge=0ddf358e076c4195bd2884ea9f821fe3 compact stream adopts browser
+webview2 browser=1920x1080 receiver=1080x1080 challenge=57d5830e1eaf476fa675dc4d8dab2718 compact sync Undo
+PASS webview2: real Spout corners/alpha, 200% pan/zoom, stream resize, redo, discard, Save As, compact toolbar
+PASS webview2: CSS target 312,132, trusted click/drag/key/wheel, form undo, Unicode insertion, held input on switch/minimize, corner takeover, identical Spout pixels across tool switch
+
+cef project and output suites
+Other-settings.json — Invalid import: expected a legacy sources array (missing field `sources` at line 1 column 31).
+PASS cef Home saved the global theme and quit without creating a project
+PASS cef rejected unrelated JSON, kept project path, history and live 1920x1080 receiver
+PASS cef project save/as/open/new, read-only save failure, hidden tray quit/cancel, continuous frames, EN/ZH, narrow close, restart
+cef browser=1920x1080 receiver=1008x976 challenge=310075b294aa4dc1af30e3ae6f9a05db stream corner release
+cef browser=1920x1080 receiver=1080x1080 challenge=e3d1348d2a074a26a84cc9d02a561b09 stream corner Undo
+cef browser=1920x1080 receiver=1008x976 challenge=45968ffc4c114c969b37c9dcb4828ee3 stream corner Redo
+cef Browser output delivery=1 direct=0 thumbnail reads=1
+cef Stream output delivery=1 direct=0 thumbnail reads=2
+cef browser=1600x1080 receiver=1080x1080 challenge=53e98f1d3f724acd9b5f5216a06711da
+cef browser=1600x1080 receiver=1600x1080 challenge=a60cac56a52a40198103a3b712cfa3d8
+cef browser=1920x1080 receiver=1920x1080 challenge=5efe189b391341d697f9c5dbdd040e26
+cef browser=1600x1080 receiver=1600x1080 challenge=02d9022f2db14a3ba44b91d4b3026d9b
+cef browser=1920x1080 receiver=1920x1080 challenge=1863b11ac2e74529a175843edf08f0bb
+cef browser=1600x1080 receiver=1600x1080 challenge=7bfdf363c2804bb499d986d1f2caf6f1
+cef browser=1600x1080 receiver=1080x1080 challenge=4b0f0e106c614e209de953d5013b220f
+cef browser=1920x1080 receiver=1080x1080 challenge=3bdabfcce6984f5eb4e66f202dae8019
+cef browser=1080x1080 receiver=1080x1080 challenge=2c718395fa5f42ecb5bf0640c8943f3d compact browser adopts stream
+cef browser=1920x1080 receiver=1080x1080 challenge=e04ff66e70cc46a9a23896dbc7c70171 compact sync Undo
+cef browser=1920x1080 receiver=1920x1080 challenge=c9c076b6d02748188194cf39288c9baa compact stream adopts browser
+cef browser=1920x1080 receiver=1080x1080 challenge=f8b1346425e44a7491fe313f09ac1a46 compact sync Undo
+PASS cef: real Spout corners/alpha, 200% pan/zoom, stream resize, redo, discard, Save As, compact toolbar
+PASS cef: CSS target 312,132, trusted click/drag/key/wheel, form undo, Unicode insertion, held input on switch/minimize, corner takeover, identical Spout pixels across tool switch
