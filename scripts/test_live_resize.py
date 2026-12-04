@@ -5,88 +5,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 
+from desktop_probe import (
+    capture,
+    mouse,
+    screen_color,
+    u,
+    wait,
+    window_for,
+    process_tree_ids,
+    cpu_seconds,
+    performance_counter,
+)
+from resize_timing import first_visible
+
 repo = Path(__file__).resolve().parents[1]
-
-
-def window_for(pid):
-    windows = []
-
-    @C.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
-    def visit(hwnd, _):
-        owner = W.DWORD()
-        u.GetWindowThreadProcessId(hwnd, C.byref(owner))
-        if owner.value == pid:
-            title = C.create_unicode_buffer(64)
-            u.GetWindowTextW(hwnd, title, len(title))
-            if title.value == "url2spout":
-                windows.append(hwnd)
-        return True
-
-    u.EnumWindows(visit, 0)
-    return windows[0] if windows else None
-
-
-u = C.windll.user32
-g = C.windll.gdi32
-u.SetProcessDpiAwarenessContext(C.c_void_p(-4))
-g.CreateCompatibleDC.restype = g.CreateCompatibleBitmap.restype = (
-    g.SelectObject.restype
-) = u.GetDC.restype = C.c_void_p
-g.CreateCompatibleDC.argtypes = [C.c_void_p]
-g.CreateCompatibleBitmap.argtypes = [C.c_void_p, C.c_int, C.c_int]
-g.SelectObject.argtypes = [C.c_void_p, C.c_void_p]
-g.GetDIBits.argtypes = [
-    C.c_void_p,
-    C.c_void_p,
-    W.UINT,
-    W.UINT,
-    C.c_void_p,
-    C.c_void_p,
-    W.UINT,
-]
-u.ReleaseDC.argtypes = [W.HWND, C.c_void_p]
-g.DeleteObject.argtypes = g.DeleteDC.argtypes = [C.c_void_p]
-g.BitBlt.argtypes = [
-    C.c_void_p,
-    C.c_int,
-    C.c_int,
-    C.c_int,
-    C.c_int,
-    C.c_void_p,
-    C.c_int,
-    C.c_int,
-    W.DWORD,
-]
-g.GetPixel.argtypes = [C.c_void_p, C.c_int, C.c_int]
-
-
-def capture(hwnd):
-    import struct
-
-    r = W.RECT()
-    u.GetClientRect(hwnd, C.byref(r))
-    w, h = r.right, r.bottom
-    if min(w, h) < 40:
-        return 0, 0, b""
-    dc = u.GetDC(hwnd)
-    mem = g.CreateCompatibleDC(dc)
-    bm = g.CreateCompatibleBitmap(dc, w, h)
-    old = g.SelectObject(mem, bm)
-    pt = W.POINT()
-    u.ClientToScreen(hwnd, C.byref(pt))
-    screen = u.GetDC(None)
-    g.BitBlt(mem, 0, 0, w, h, screen, pt.x, pt.y, 0x00CC0020)
-    u.ReleaseDC(None, screen)
-    g.SelectObject(mem, old)
-    info = C.create_string_buffer(
-        struct.pack("<IiiHHIIiiII", 40, w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
-    )
-    raw = C.create_string_buffer(w * h * 4)
-    g.GetDIBits(mem, bm, 0, h, raw, info, 0)
-    g.DeleteObject(bm)
-    g.DeleteDC(mem)
-    u.ReleaseDC(hwnd, dc)
-    return w, h, raw.raw
 
 
 def bounds(hwnd):
@@ -106,45 +38,30 @@ def bounds(hwnd):
     )
 
 
-def wait(check, seconds=18):
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        result = check()
-        if result:
-            return result
-        time.sleep(0.1)
-    raise RuntimeError("Timed out waiting for " + str(check))
-
-
 doc = b"""<!doctype html><style>html,body{margin:0}main{position:fixed;inset:0;mask:linear-gradient(to right,black 13%,transparent 13% 23%,black 23%)}@media(max-width:990px){main{background:rgb(82,185,38)!important}}</style><main></main><script>
 let n=0, session=Math.random(); function draw(){document.querySelector('main').style.background='rgb(78,18,'+(180+(++n)%75)+')';requestAnimationFrame(draw)}draw();
 function report(){fetch('/size/'+innerWidth+'/'+innerHeight+'/'+session)}onresize=report;report();</script>"""
+if os.getenv("URL2SPOUT_STATIC_FIXTURE") == "1":
+    doc = doc.replace(b";requestAnimationFrame(draw)", b"")
 page_scale = float(os.getenv("URL2SPOUT_TEST_PAGE_SCALE", "1"))
 initial_css = [str(round(d / page_scale)) for d in (1000, 600)]
 doc = doc.replace(b"990px", f"{int(990 / page_scale)}px".encode())
 observed = []
+layout_events = []
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/size/"):
-            observed.append(self.path.split("/")[2:])
+            size = self.path.split("/")[2:]
+            layout_events.append((time.perf_counter(), size))
+            observed.append(size)
         self.send_response(200)
         self.end_headers()
         self.wfile.write(doc if self.path == "/" else b"")
 
     def log_message(self, *args):
         pass
-
-
-def screen_color(hwnd, x, y):
-    pt = W.POINT(x, y)
-    u.ClientToScreen(hwnd, C.byref(pt))
-    dc = u.GetDC(None)
-    try:
-        return g.GetPixel(dc, pt.x, pt.y)
-    finally:
-        u.ReleaseDC(None, dc)
 
 
 def sample_log():
@@ -162,32 +79,11 @@ def samples():
     return [row[:-1] for row in sample_log()]
 
 
-def performance_counter():
-    value = C.c_longlong()
-    C.windll.kernel32.QueryPerformanceCounter(C.byref(value))
-    return value.value
-
-
-def mouse(hwnd, msg, x, y):
-    pt = W.POINT(x, y)
-    u.ClientToScreen(hwnd, C.byref(pt))
-    u.SetCursorPos(pt.x, pt.y)
-    u.WindowFromPoint.argtypes = [W.POINT]
-    u.WindowFromPoint.restype = W.HWND
-    timestamp = None
-    if msg in (0x201, 0x202):
-        assert u.GetForegroundWindow() == hwnd, "isolated test window lost focus"
-        assert u.WindowFromPoint(pt) == hwnd, (pt.x, pt.y, u.WindowFromPoint(pt), hwnd)
-        timestamp = performance_counter()
-        u.mouse_event(2 if msg == 0x201 else 4, 0, 0, 0, 0)
-    time.sleep(0.14)
-    return timestamp
-
-
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 Thread(target=server.serve_forever, daemon=True).start()
 for engine in sys.argv[1:] or ["cef", "webview2"]:
     observed.clear()
+    layout_events.clear()
     previous_window = u.GetForegroundWindow()
     saved_cursor = W.POINT()
     u.GetCursorPos(C.byref(saved_cursor))
@@ -263,6 +159,9 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         def wait_purple():
             return wait(lambda: bounds(hwnd))
 
+        # Establish visible pixels before changing the window, independently
+        # of the page reporting its viewport and the receiver getting a frame.
+        wait_purple()
         # Fit changes only presentation.
         orig = W.RECT()
         u.GetWindowRect(hwnd, C.byref(orig))
@@ -278,18 +177,112 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         print(engine, "initial", initial, observed, flush=True)
         wait(lambda: len(samples()) > 3)
         if os.getenv("URL2SPOUT_BREAKPOINT_ONLY") == "1":
+            ids = process_tree_ids(proc.pid)
             mouse(hwnd, 0x200, x + 1, y + 1)
             mouse(hwnd, 0x201, x + 1, y + 1)
-            mouse(hwnd, 0x200, x - 38, y + 20)
-            time.sleep(0.8)
-            color = screen_color(hwnd, (x + x0) // 2, (y + y0) // 2)
-            assert color == 0x26B952, (
-                "CSS breakpoint must be visible before release",
-                hex(color),
-                observed,
+            pt = W.POINT(x - 38, y + 20)
+            u.ClientToScreen(hwnd, C.byref(pt))
+            cpu_before = cpu_seconds(ids)
+            qpc = performance_counter()
+            moved = time.perf_counter()
+            u.SetCursorPos(pt.x, pt.y)
+
+            hold = float(os.getenv("URL2SPOUT_HOLD_SECONDS", "1"))
+            poll_ms = []
+            pixel_values = {}
+
+            def green():
+                start = time.perf_counter()
+                time.sleep(0.004)
+                pixel = screen_color(hwnd, (x + x0) // 2, (y + y0) // 2)
+                pixel_values[hex(pixel)] = pixel_values.get(hex(pixel), 0) + 1
+                poll_ms.append(
+                    (
+                        (time.perf_counter() - start) * 1000,
+                        u.GetForegroundWindow() == hwnd,
+                    )
+                )
+                return pixel == 0x26B952
+
+            elapsed = first_visible(green, time.perf_counter, moved, hold)
+            while time.perf_counter() - moved < hold:
+                green()
+            # Independently read the composed client area once while still held.
+            frame_w, frame_h, frame = capture(hwnd)
+            xc, yc = (x + x0) // 2, (y + y0) // 2
+            off = (yc * frame_w + xc) * 4
+            center_rgb = frame[off : off + 3][::-1].hex()
+            exact_green = frame.count(bytes.fromhex("26b952ff"))
+            pixels_before_release = dict(pixel_values)
+            released = time.perf_counter()
+            cpu_cores = (cpu_seconds(ids) - cpu_before) / (released - moved)
+            up = mouse(hwnd, 0x202, x - 38, y + 20)
+            held = [r for r in sample_log() if qpc <= r[-1] < up]
+            assert len(held) > 3 and all(r[:2] == (1000, 600) for r in held), held
+            cpu_ms = round((released - moved) * 1000, 2)
+            polls = len(poll_ms)
+            max_poll = max(x[0] for x in poll_ms)
+            focus = all(x[1] for x in poll_ms)
+            after_release = first_visible(green, time.perf_counter, released, 3)
+            layout = next(
+                (
+                    round((t - moved) * 1000, 2)
+                    for t, sz in layout_events
+                    if t >= moved and sz[0] != initial_css[0]
+                ),
+                None,
             )
-            mouse(hwnd, 0x202, x - 38, y + 20)
-            print("PASS pre-release screen sample", flush=True)
+            print(
+                json.dumps(
+                    dict(
+                        engine=engine,
+                        mode=mode,
+                        scale=page_scale,
+                        hold_cpu_cores=round(cpu_cores, 3),
+                        held_samples=len(held),
+                        held_frame_ids=len({r[2] for r in held}),
+                        move_to_visible_ms=None
+                        if elapsed is None
+                        else round(elapsed * 1000, 2),
+                        move_to_release_ms=cpu_ms,
+                        resize_callback_ms=layout,
+                        screen_polls=polls,
+                        max_poll_ms=round(max_poll, 2),
+                        foreground_held=focus,
+                        pixels_before_release=pixels_before_release,
+                        dib_center_rgb=center_rgb,
+                        dib_green_count=exact_green,
+                        post_release_green=after_release is not None,
+                    )
+                ),
+                flush=True,
+            )
+            if os.getenv("URL2SPOUT_TEST_TRACE_REPAINT") == "1":
+                time.sleep(0.4)
+                trace = (profile / "viewport-paint.tsv").read_text().splitlines()
+                pending = None
+                events = []
+                for line in trace:
+                    event, w, h = line.split()
+                    if event == "viewport":
+                        pending = (w, h)
+                    elif event == "eligible":
+                        pending = None
+                    elif event == "retry":
+                        assert pending == (w, h), (
+                            "retry after eligible paint",
+                            line,
+                            trace,
+                        )
+                    events.append(event)
+                assert pending is None and "eligible" in events, trace
+                if os.getenv("URL2SPOUT_TEST_DROP_CEF_RESIZED_PAINT") == "1":
+                    assert "retry" in events, trace
+                print("Resolved viewport paints:", trace, flush=True)
+            legacy = os.getenv("URL2SPOUT_EXPECT_RELEASE_ONLY") == "1"
+            assert (
+                focus and after_release is not None and (elapsed is None) == legacy
+            ), (elapsed, legacy, observed)
             continue
         width, _, bgra = capture(hwnd)
 
@@ -317,10 +310,26 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
                     for dy in range(-9, 10)
                 }
                 assert 0xC9DA8E in colors, (corner_x, corner_y)
+
         # A stopped selection, minimizing, and hiding must tear down direct presentation.
-        click(65, 220)
+        def first_selected():
+            a = (screen_color(hwnd, *point(20, 146)) >> 8) & 255
+            b = (screen_color(hwnd, *point(20, 204)) >> 8) & 255
+            return a > b
+
+        def choose_row(first):
+            y = 154 if first else 220
+            click(65, y)
+            if first_selected() != first:
+                # Only retry when the sidebar still shows the previous selection.
+                time.sleep(0.3)
+                if first_selected() != first:
+                    click(65, y)
+            wait(lambda: first_selected() == first, 3)
+
+        choose_row(False)
         wait(lambda: not bounds(hwnd))
-        click(65, 154)
+        choose_row(True)
         wait_purple()
         u.ShowWindow(hwnd, 6)
         time.sleep(0.45)
@@ -368,6 +377,16 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         key(27)
         mouse(hwnd, 0x202, x + 200, y + 1)
         wait_purple()
+        # Return the handle to its starting point, without an edit or save.
+        saved_at = settings.stat().st_mtime_ns
+        mouse(hwnd, 0x200, x + 1, y + 1)
+        mouse(hwnd, 0x201, x + 1, y + 1)
+        mouse(hwnd, 0x200, x - 38, y + 20)
+        wait(lambda: screen_color(hwnd, (x + x0) // 2, (y + y0) // 2) == 0x26B952)
+        mouse(hwnd, 0x200, x + 1, y + 1)
+        wait_purple()
+        mouse(hwnd, 0x202, x + 1, y + 1)
+        assert canvas()["width"] == 1000 and saved_at == settings.stat().st_mtime_ns
         # Cancel a real drag across the breakpoint.
         mouse(hwnd, 0x200, x + 1, y + 1)
         mouse(hwnd, 0x201, x + 1, y + 1)
@@ -437,6 +456,25 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         ), held
         wait(lambda: observed[-1][0] != initial_css[0])
         wait(lambda: canvas()["width"] != 1000)
+        completed = wait(
+            lambda: next(
+                (
+                    row.split()
+                    for row in reversed(
+                        (profile / "metrics.tsv").read_text().splitlines()
+                    )
+                    if len(row.split()) >= 8
+                    and int(row.split()[6]) > 0
+                    and int(row.split()[7]) > 0
+                ),
+                None,
+            )
+        )
+        print(
+            "UI gesture duration (us), offered viewport updates",
+            completed[6:8],
+            flush=True,
+        )
         dims = (canvas()["width"], canvas()["height"])
         wait(lambda: samples()[-1][:2] == dims and samples()[-1][4] == 185)
         assert all(r[:2] in [(1000, 600), dims] for r in samples())

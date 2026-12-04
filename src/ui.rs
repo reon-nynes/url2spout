@@ -128,6 +128,9 @@ struct App {
     metrics: Option<std::fs::File>,
     started: Instant,
     preview_reads: u64,
+    gesture_started: Option<Instant>,
+    gesture_duration_us: Option<u128>,
+    gesture_offers: u64,
 }
 impl App {
     fn new(api: &'static Api, cc: &eframe::CreationContext<'_>) -> Self {
@@ -158,6 +161,9 @@ impl App {
             metrics,
             started: Instant::now(),
             preview_reads: 0,
+            gesture_started: None,
+            gesture_duration_us: None,
+            gesture_offers: 0,
             config,
             file,
             writable,
@@ -225,7 +231,13 @@ impl App {
             }
         }
     }
+    fn finish_gesture_metric(&mut self) {
+        if let Some(start) = self.gesture_started.take() {
+            self.gesture_duration_us = Some(start.elapsed().as_micros());
+        }
+    }
     fn cancel_resize(&mut self) {
+        self.finish_gesture_metric();
         self.transform.cancel();
         if let Some(id) = self.resize_owner.take() {
             if self.runtime.active.contains_key(&id) {
@@ -237,13 +249,23 @@ impl App {
         use transform::Gesture::*;
         match event {
             Begin if self.runtime.active.contains_key(&id) => {
+                if self.metrics.is_some() {
+                    self.gesture_started = Some(Instant::now());
+                    self.gesture_offers = 0;
+                }
                 self.resize_owner = Some(id);
                 (self.runtime.api.begin_resize)(id);
             }
             Update([w, h]) if self.resize_owner == Some(id) => {
+                if self.gesture_started.is_some() {
+                    self.gesture_offers += 1;
+                }
                 (self.runtime.api.offer_viewport)(id, w, h)
             }
-            Commit(size) => self.resize_from_preview(id, size),
+            Commit(size) => {
+                self.finish_gesture_metric();
+                self.resize_from_preview(id, size);
+            }
             Cancel => self.cancel_resize(),
             _ => {}
         }
@@ -802,6 +824,7 @@ impl App {
                             (dims.x * scale).round().max(1.) as u32,
                             (dims.y * scale).round().max(1.) as u32,
                         );
+                        self.preview_reads += 1;
                         if let Some(bytes) = self.runtime.api.thumbnail(s.id, w, h) {
                             let img = egui::ColorImage::from_rgba_premultiplied(
                                 [w as usize, h as usize],
@@ -817,7 +840,6 @@ impl App {
                                 ));
                             }
                             self.last_preview = Some((s.id, a.stats.frames));
-                            self.preview_reads += 1;
                         }
                         self.next_preview = Instant::now() + Duration::from_millis(100);
                     }
@@ -1083,13 +1105,15 @@ impl eframe::App for App {
                 for (&id, active) in &self.runtime.active {
                     let _ = writeln!(
                         file,
-                        "{}\t{}\t{}\t{}\t{}\t{}",
+                        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                         self.started.elapsed().as_millis(),
                         id,
                         active.stats.frames,
                         active.stats.path,
                         self.preview_reads,
-                        u8::from(self.placed.is_some_and(|(source, _)| source == id))
+                        u8::from(self.placed.is_some_and(|(source, _)| source == id)),
+                        self.gesture_duration_us.unwrap_or_default(),
+                        self.gesture_offers
                     );
                 }
             }
@@ -1267,6 +1291,9 @@ mod history_tests {
             metrics: None,
             started: Instant::now(),
             preview_reads: 0,
+            gesture_started: None,
+            gesture_duration_us: None,
+            gesture_offers: 0,
             hwnd: 0,
             save_attempts: 0,
         };
@@ -1356,6 +1383,19 @@ mod history_tests {
             );
         });
         assert!(app.replay(Undo).is_err());
+    }
+
+    #[test]
+    fn monitored_gesture_records_duration_and_viewport_offers() {
+        let (mut app, dir) = fixture();
+        app.metrics = Some(std::fs::File::create(dir.path().join("metrics.tsv")).unwrap());
+        app.runtime.start(&app.config.sources[1], true).unwrap();
+        app.gesture(2, transform::Gesture::Begin);
+        app.gesture(2, transform::Gesture::Update([900, 700]));
+        app.gesture(2, transform::Gesture::Update([901, 700]));
+        app.gesture(2, transform::Gesture::Commit([901, 700]));
+        assert_eq!(app.gesture_offers, 2);
+        assert!(app.gesture_duration_us.is_some());
     }
 
     #[test]

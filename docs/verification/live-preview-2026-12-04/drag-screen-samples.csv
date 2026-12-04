@@ -1,0 +1,14 @@
+trial,build,engine,mode,passed,scale,hold_cpu_cores,held_samples,held_frame_ids,move_to_visible_ms,move_to_release_ms,resize_callback_ms,screen_polls,max_poll_ms,foreground_held,pixels_before_release,dib_center_rgb,dib_green_count,post_release_green,fixture
+latency-baseline-webview2-GpuOverlay,baseline,webview2,GpuOverlay,True,1.0,0.264,22,1,,1007.59,,,,,,,,,
+latency-candidate-webview2-GpuOverlay,candidate,webview2,GpuOverlay,True,1.0,0.248,22,1,77.09,1009.25,,,,,,,,,
+latency-baseline-webview2-PixelOverlay,baseline,webview2,PixelOverlay,True,1.0,0.248,21,1,,1008.19,,,,,,,,,
+latency-candidate-webview2-PixelOverlay,candidate,webview2,PixelOverlay,True,1.0,0.093,21,1,43.03,1009.8,,,,,,,,,
+latency-baseline-cef-GpuOverlay,baseline,cef,GpuOverlay,True,1.0,0.207,15,1,,1359.53,,,,,,,,,
+ship-latency-GpuOverlay,candidate,cef,GpuOverlay,True,1.0,0.203,16,1,143.32,1463.17,19.84,39,600.73,True,"{'0xf3124e': 8, '0x26b952': 31}",52b926,315752,True,
+latency-baseline-cef-PixelOverlay,baseline,cef,PixelOverlay,False,,,,,,,,,,,,,,,
+ship-latency-PixelOverlay,candidate,cef,PixelOverlay,True,1.0,0.403,17,1,110.12,1046.47,22.2,38,174.87,True,"{'0xf4124e': 6, '0x26b952': 32}",52b926,314508,True,
+ship-latency-Fallback,candidate,cef,Fallback,True,1.0,0.22,21,1,43.45,1347.97,32.44,31,767.67,True,"{'0xf4124e': 2, '0x26b952': 29}",52b926,315752,True,
+ship-repeat-1,candidate,cef,PixelOverlay,True,1.0,0.465,18,1,126.84,1412.8,27.19,36,784.72,True,"{'0xf2124e': 7, '0x26b952': 29}",52b926,315752,True,animated
+ship-repeat-2,candidate,cef,PixelOverlay,True,1.0,0.563,16,1,144.0,1110.53,37.33,46,333.38,True,"{'0xf2124e': 8, '0x26b952': 38}",52b926,315752,True,animated
+ship-repeat-3,candidate,cef,PixelOverlay,True,1.0,0.316,16,1,27.17,1432.51,12.63,29,843.21,True,"{'0xb5124e': 1, '0x26b952': 28}",52b926,315130,True,static
+ship-repeat-4,candidate,cef,PixelOverlay,True,1.0,0.387,25,1,127.96,1293.53,12.11,37,500.28,True,"{'0xb5124e': 7, '0x26b952': 30}",52b926,315752,True,static

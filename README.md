@@ -19,7 +19,7 @@ Choose **Settings → Language → 简体中文** to switch immediately. The app
 
 1. Choose **Add source**, paste an HTTP or HTTPS URL, or select a local HTML file.
 2. Adjust the sender name, output dimensions, frame rate, page scale or custom CSS. Select **Apply changes**.
-3. Drag any corner of the centered preview to change the output size. Hold **Shift** to keep the starting aspect ratio or press **Esc** to cancel. Release to save the dimensions, reflow the web page and update the Spout feed under the same sender name.
+3. Drag any corner of the centered preview to change the output size. Hold **Shift** to keep the starting aspect ratio or press **Esc** to cancel. The page reflows as you drag. The Spout feed holds its last committed frame and size until release. Release to save the new dimensions as one undo step and resume output under the same sender name. If the source was already paused, release saves the dimensions locally. OBS receives the new size when you resume the source.
 4. Select **Start output**, then choose the displayed sender name in your Spout receiver. Use **Copy name** when configuring a receiver manually. In OBS, add a Spout2 Capture source using an installed Spout2 receiver plugin.
 5. **Hide preview** disables the in-app preview. **Pause all** freezes the published images while the pages continue running. **Stop output** releases a source. Enable close-to-tray in Settings to keep publishing after closing the window.
 
@@ -35,7 +35,7 @@ The app saves settings in the current user's Local AppData folder under `url2spo
 
 1. 已安装 Microsoft Edge WebView2 Evergreen 运行时的电脑可使用 **url2spout-webview2-portable.exe**。也可选择自带 Chromium 的 **url2spout-cef-portable.exe**。双击所选程序，首次启动时会在当前用户的本地应用数据目录解压运行文件。打开 **Settings → Language**，选择 **简体中文**。
 2. 点击 **添加来源**，输入网址或选择本地 HTML 文件。在 **属性** 中设置输出尺寸、帧率、网页缩放和自定义 CSS，然后点击 **应用更改**。窗口较窄时，可从预览上方打开 **属性**。
-3. 拖动预览画面的任一角点可调整尺寸。按住 **Shift** 锁定原宽高比，按 **Esc** 取消。松开后自动保存尺寸、重新排版网页并更新同名 Spout 输出。
+3. 拖动预览画面的任一角点可调整尺寸。按住 **Shift** 锁定原宽高比，按 **Esc** 取消。拖动时网页会实时重新排版，Spout 保持上一次提交的画面和尺寸。松开后保存新尺寸，生成一条撤销记录，同名 Spout 输出随即恢复更新。若来源原本已暂停，松开时仅在本地保存尺寸，恢复来源后 OBS 才会收到新尺寸。
 4. 点击 **开始输出**，在接收软件中选择预览下方显示的 **Spout 发送端**。**隐藏预览** 仅关闭本地预览，**全部暂停** 会冻结所有活动输出。
 
 **撤销**（Ctrl+Z）和 **重做**（Ctrl+Y 或 Ctrl+Shift+Z）按时间顺序恢复所有来源已应用的属性更改和已完成的预览缩放。每次操作会选中对应的来源。将鼠标悬停在按钮上可查看目标来源和快捷键。文本框和数字输入框保留自身的撤销与重做快捷键。打开对话框或拖动预览角点时，全局历史操作暂时禁用。修改、撤销或重做网址时，正在运行的 Spout 发送端会保留原有注册名称，OBS 可继续接收同一发送端的画面。浏览器会加载目标网址，网页内部状态可能重置。更改发送端名称会重新注册发送端。重启后会保留已保存的属性，并清空撤销记录。

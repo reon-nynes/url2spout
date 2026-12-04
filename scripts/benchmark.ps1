@@ -1,7 +1,6 @@
-param([int]$Seconds=60,[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'dist-webview2'))
+param([int]$Seconds=60,[string]$Report=(Join-Path (Split-Path $PSScriptRoot) 'target/benchmark.csv'),[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'dist-webview2'))
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
-$report=Join-Path $root 'target/benchmark.csv'
 $probe=Join-Path $root 'target/native/Release/receiver.exe'
 $app=Join-Path $AppDir 'url2spout.exe'
 $fixture=(Resolve-Path "$root/tests/fixtures/overlay.html").Path
@@ -47,14 +46,24 @@ foreach ($path in 'GpuOverlay','PixelOverlay') {
         $cores=($cpu1-$cpu0)/$sw.Elapsed.TotalSeconds
         foreach($id in 1..$count){
             $obs=Get-Content -Raw "$testProfile/probe-$id.json" | ConvertFrom-Json
-            $f=$first["$id"]; $z=@(Get-Content "$testProfile/metrics.tsv" | Where-Object {($_.Split([char]9))[1] -eq "$id"})[-1].Split([char]9)
+            $f=$first["$id"]
+            $rows=@(Get-Content "$testProfile/metrics.tsv" | Where-Object {
+                $v=$_.Split([char]9); $v[1] -eq "$id" -and [long]$v[0] -ge [long]$f[0]
+            })
+            $z=$rows[-1].Split([char]9)
             $actual=if($z[3] -eq '1'){'GpuOverlay'}else{'PixelOverlay'}
             if ($path -ne $actual){throw "Unexpected renderer path: $actual"}
             $reads=[long]$z[4]-[long]$f[4]
-            if (($preview -and $reads -lt 1) -or (!$preview -and $reads -gt 0)){throw "Unexpected preview copy count: $reads"}
+            if ($reads -ne 0){throw "Unexpected preview copy count: $reads"}
+            $attached=[int]($preview -and $id -eq 1)
+            foreach($row in $rows){
+                $v=$row.Split([char]9)
+                if ($v.Count -lt 6 -or [int]$v[5] -ne $attached){throw "Unexpected native attachment for source $id"}
+            }
+            if($obs.width -ne 1920 -or $obs.height -ne 1080 -or $obs.received -le 0){throw "Receiver missed expected output"}
             $fps=1000.0*([long]$z[2]-[long]$f[2])/([long]$z[0]-[long]$f[0])
             $results += [pscustomobject]@{mode=$path;sources=$count;preview=$preview;source=$id;width=$obs.width;height=$obs.height;
-                target_fps=30;sender_fps=[math]::Round($fps,2);received=$obs.received;preview_copies=$reads;seconds=$Seconds;
+                target_fps=30;sender_fps=[math]::Round($fps,2);received=$obs.received;preview_copies=$reads;native_attached=$attached;seconds=$Seconds;
                 cpu_core_equivalents=[math]::Round($cores,3);working_set_mib=[math]::Round(($after|Measure-Object WorkingSet64 -Sum).Sum/1MB,1)}
         }
         $results | Export-Csv $report -NoTypeInformation
