@@ -38,6 +38,26 @@ impl ProjectDoc {
         &self.base_dir
     }
 
+    /// Compare the saved fields of documents in the same project. The resolution
+    /// directory and runtime source IDs can change without editing the file.
+    pub fn same_content_as(&self, saved: &Self) -> bool {
+        self.defaults == saved.defaults
+            && self.transparent == saved.transparent
+            && self.sources.len() == saved.sources.len()
+            && self
+                .sources
+                .iter()
+                .zip(&saved.sources)
+                .all(|(source, saved)| {
+                    source.key == saved.key
+                        && source.address == saved.address
+                        && source.label == saved.label
+                        && source.name == saved.name
+                        && source.css == saved.css
+                        && source.canvas == saved.canvas
+                })
+    }
+
     /// Use the same transformation for the file on disk and the live document after Save As.
     pub fn rebased_to(&self, directory: &Path) -> Result<Self, String> {
         let mut rewritten = self.clone();

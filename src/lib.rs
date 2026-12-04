@@ -13,6 +13,7 @@ mod source_row;
 mod transform;
 mod tray;
 mod ui;
+pub mod workspace_state;
 
 #[no_mangle]
 /// Called by the matching bootstrap client on the Windows main thread.
