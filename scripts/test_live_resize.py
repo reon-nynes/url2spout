@@ -394,15 +394,19 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         # Move a delete confirmation across the page and click its Cancel button there.
         click_control(hwnd,"Delete source · Stopped","Button")
         heading = control(hwnd,"Delete this source?","Text")
-        cx,cy = client_point(hwnd,heading)
-        dest = ((x+x0)//2,(y+y0)//2)
+        # Drag the unoccupied title strip between the selectable heading and Close.
+        close = control(hwnd,"Close","Button")
+        drag = dict(heading,x=(heading["x"]+heading["w"]+close["x"])/2,w=0)
+        cx,cy = client_point(hwnd,drag)
+        before = client_point(hwnd,control(hwnd,"Cancel","Button"))
+        dest = (cx+(x+x0)//2-before[0],cy+(y+y0)//2-before[1])
         mouse(hwnd,0x200,cx,cy)
         mouse(hwnd,0x201,cx,cy)
         mouse(hwnd,0x200,*dest)
         mouse(hwnd,0x202,*dest)
         cancel = control(hwnd,"Cancel","Button")
         xx, yy = client_point(hwnd,cancel)
-        assert x0 < xx < x and y0 < yy < y, "delete confirmation did not move over the preview"
+        assert x0 < xx < x and y0 < yy < y, ("delete confirmation did not move over the preview",before,(xx,yy),dest,(x0,y0,x,y))
         c = screen_color(hwnd,xx,yy)
         assert ((c >> 8) & 255) != 18, ("dialog hidden under page",hex(c))
         click_control(hwnd,"Cancel","Button")
@@ -547,6 +551,14 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         click_control(hwnd,"Resume output · Resize QA","Button")
         resumed_size = tuple(canvas().values())
         wait(lambda: samples()[-1][:2] == resumed_size)
+        # Playback transitions are history entries too. Undo Resume and the
+        # committed resize, then resume the previously paused source at its old size.
+        click_control(hwnd, "Undo", "Button")
+        control(hwnd, "Resume output · Resize QA", "Button")
+        click_control(hwnd, "Undo", "Button")
+        assert tuple(canvas().values()) == (1000, 600)
+        click_control(hwnd, "Resume output · Resize QA", "Button")
+        wait_purple()
         if os.getenv("URL2SPOUT_TEST_PREVIEW_DELAY") == "1":
 
             def chord(code):
@@ -556,8 +568,6 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
                 finally:
                     u.keybd_event(17, 0, 2, 0)
 
-            chord(90)
-            wait_purple()
             # Egui keyboard zoom changes its pixel scale without changing Windows DPI.
             for i in range(4):
                 chord(0xBB)
@@ -595,13 +605,6 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
                         yh,
                     )
             chord(48)
-        # Restore the starting canvas via Undo before exercising focus loss.
-        if canvas()["width"] != 1000:
-            u.keybd_event(17, 0, 0, 0)
-            try:
-                key(90)
-            finally:
-                u.keybd_event(17, 0, 2, 0)
         x0, y0, x, y = wait_purple()
         wait(lambda: samples()[-1][:2] == (1000, 600))
         # Minimize during a drag, then release while the app has lost focus.
@@ -642,8 +645,8 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
                 quit_app(proc.pid)
                 deadline = time.monotonic() + 4
                 while dirty and proc.poll() is None and u.IsWindow(hwnd) and time.monotonic() < deadline:
-                    if find(hwnd, "Don't save"):
-                        click_control(hwnd, "Don't save")
+                    if find(hwnd, "Don't Save"):
+                        click_control(hwnd, "Don't Save")
                         break
             proc.wait(timeout=10)
         finally:

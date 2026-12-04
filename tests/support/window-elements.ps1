@@ -6,6 +6,6 @@ $all=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Wi
     $n=$_.Current
     $r=$n.BoundingRectangle
     if($n.Name -and !$r.IsEmpty){
-        @{name=$n.Name;type=$n.ControlType.ProgrammaticName;x=$r.X;y=$r.Y;w=$r.Width;h=$r.Height}
+        @{name=$n.Name;type=$n.ControlType.ProgrammaticName;focused=$n.HasKeyboardFocus;x=$r.X;y=$r.Y;w=$r.Width;h=$r.Height}
     }
 }) | ConvertTo-Json -Compress -AsArray

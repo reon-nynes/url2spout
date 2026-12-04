@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urljoin
 from project_fixture import write_project
 from desktop_controls import click_control, client_point, control, elements
 from desktop_probe import capture, mouse, quit_app, u, wait, window_for
@@ -174,9 +175,8 @@ try:
         assert settings.read_bytes() == initial
     click_control(hwnd, "Save project")
     saved = json.loads(settings.read_bytes())["sources"]
-    assert saved[0]["css"] == css and (profile / saved[0]["address"]).resolve() == Path(
-        new
-    )
+    assert saved[0]["css"] == css
+    assert urljoin(settings.as_uri(), saved[0]["address"]) == Path(new).as_uri()
     assert tuple(saved[1]["canvas"][k] for k in ("width", "height")) == newsize
     quit_app(proc.pid)
     proc.wait(timeout=25)

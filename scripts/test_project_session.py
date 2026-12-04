@@ -4,6 +4,7 @@ Run in a Windows graphics session after scripts/stage.ps1 -Release -Verification
 Only test processes and files in an isolated temporary profile are targeted.
 """
 
+from contextlib import ExitStack
 import ctypes as C
 from ctypes import wintypes as W
 import json
@@ -15,9 +16,46 @@ import sys
 import tempfile
 from urllib.parse import urljoin
 
-from desktop_controls import click_control, control, file_choice, find, repo
+from desktop_controls import (
+    click_control,
+    control,
+    elements,
+    file_choice,
+    find,
+    key,
+    repo,
+)
 from desktop_probe import quit_app, u, wait, window_for
 from project_fixture import write_project
+
+
+def cleanup(profile, copy, probe, proc, cursor, previous, timeout=6):
+    """Always unwind the test receiver, host, read-only file and desktop state."""
+
+    def terminate(child):
+        if child is not None and child.poll() is None:
+            child.kill()
+            child.wait(20)
+
+    # Registered in reverse execution order. Each later cleanup still runs when
+    # an earlier one raises (including a stuck receiver ignoring its sentinel).
+    original_error = sys.exc_info()[1]
+    try:
+        with ExitStack() as stack:
+            if previous and u.IsWindow(previous):
+                stack.callback(u.SetForegroundWindow, previous)
+            stack.callback(u.SetCursorPos, cursor.x, cursor.y)
+            if copy.exists():
+                stack.callback(copy.chmod, stat.S_IWRITE)
+            stack.callback(terminate, proc)
+            stack.callback(terminate, probe)
+            (profile / "panel-finished").touch()
+            if probe is not None and probe.poll() is None:
+                probe.wait(timeout)
+    except Exception as error:
+        if original_error is None:
+            raise
+        print(f"Test cleanup also failed: {error}", file=sys.stderr)
 
 
 def exercise(engine):
@@ -85,12 +123,52 @@ def exercise(engine):
                 if r.count(",") == 6
             ]
 
+        def diagnostic(*pieces):
+            def visible():
+                return next(
+                    (
+                        e["name"]
+                        for e in elements(hwnd)
+                        if e["type"] == "ControlType.Text"
+                        and all(piece in e["name"] for piece in pieces)
+                    ),
+                    None,
+                )
+
+            print(engine, wait(visible, 8), flush=True)
+            # Clear the notice so a later failure must produce a fresh diagnostic.
+            click("Dismiss", role="Button")
+
         def moving():
             assert probe.poll() is None, (
                 f"continuous receiver exited {probe.returncode}"
             )
             first = wait(lambda: frames() and frames()[-1])
             wait(lambda: frames()[-1] != first, 5)
+
+        def prompt_row(labels=("Save", "Don't Save", "Cancel")):
+            nodes = elements(hwnd)
+
+            def button(name):
+                return next(
+                    e
+                    for e in nodes
+                    if e["name"].casefold() == name.casefold()
+                    and e["type"] == "ControlType.Button"
+                )
+
+            save, discard, cancel = map(button, labels)
+            assert (
+                abs(save["y"] - discard["y"]) <= 1 and abs(save["y"] - cancel["y"]) <= 1
+            ), (save, discard, cancel)
+            assert (
+                save["h"] == discard["h"] == cancel["h"]
+                and save["x"] + save["w"] <= discard["x"]
+                and discard["x"] + discard["w"] <= cancel["x"]
+            )
+            close = button("Close" if labels[0] == "Save" else "关闭")
+            assert abs(cancel["x"] + cancel["w"] - close["x"] - close["w"]) <= 2
+            assert save["focused"], nodes
 
         def close_square(label="Close"):
             e = click(label, corner=True)
@@ -99,7 +177,7 @@ def exercise(engine):
         hwnd = None
         try:
             launch()
-            control(hwnd, original.name,seconds=60)
+            control(hwnd, original.name, seconds=60)
             for label in [
                 "New project",
                 "Open project",
@@ -134,17 +212,23 @@ def exercise(engine):
             duplicate()
             click("New project")
             control(hwnd, "Save applied changes before leaving this project?")
+            prompt_row()
             moving()
+            key(hwnd, 27)
+            control(hwnd, copy.name + " *")
+            click("New project")
             close_square()
             control(hwnd, copy.name + " *")
             bad = profile / "Broken.url2spout"
             bad.write_text("{")
             click("Open project")
             file_choice(proc.pid, bad)
+            diagnostic(bad.name, "EOF", "line 1")
             control(hwnd, copy.name + " *")
             moving()
             copy.chmod(stat.S_IREAD)
             click("Save project")
+            diagnostic("failed to persist temporary file", "os error 5")
             control(hwnd, copy.name + " *")
             assert copy.read_bytes() == saved_copy
             assert u.PostMessageW(hwnd, 0x10, 0, 0)
@@ -165,19 +249,38 @@ def exercise(engine):
             wait(lambda: u.IsWindowVisible(hwnd))
             control(hwnd, "Save applied changes before leaving this project?")
             moving()
-            click("Save", role="Button")
+            prompt_row()
+            key(hwnd, 13)
+            diagnostic("failed to persist temporary file", "os error 5")
             control(hwnd, copy.name + " *")
             assert proc.poll() is None and copy.read_bytes() == saved_copy
             quit_app(proc.pid)
             control(hwnd, "Cancel", "Button")
-            click("Cancel", role="Button")
+            prompt_row()
+            key(hwnd, 9)
+            key(hwnd, 9)
+            assert control(hwnd, "Cancel", "Button")["focused"]
+            key(hwnd, 13)
+            control(hwnd, copy.name + " *")
+            assert not find(hwnd, "Save applied changes before leaving this project?")
+            assert u.IsWindowVisible(hwnd) and proc.poll() is None
             moving()
             (profile / "panel-finished").touch()
             assert probe.wait(6) == 0
             copy.chmod(stat.S_IWRITE)
             click("New project")
-            click("Don't save")
+            click("Don't Save")
             control(hwnd, "Untitled")
+            click("Settings")
+            click("Force transparent page background")
+            close_square()
+            click("New project")
+            control(hwnd, "Save applied changes before leaving this project?")
+            prompt_row()
+            key(hwnd, 13)
+            file_choice(proc.pid, None)
+            control(hwnd, "Untitled *")
+            assert not find(hwnd, "Save applied changes before leaving this project?")
             click("Save project")
             file_choice(proc.pid, empty)
             assert json.loads(empty.read_bytes())["sources"] == []
@@ -200,6 +303,17 @@ def exercise(engine):
             close_square("关闭")
             for label in ["新建工程", "打开工程", "保存工程", "工程另存为"]:
                 control(hwnd, label, "Button")
+            click("属性", role="Button")
+            click("操作")
+            click("复制来源")
+            close_square("关闭")
+            click("新建工程")
+            control(hwnd, "离开工程前保存已应用的更改吗？")
+            prompt_row(("保存", "不保存", "取消"))
+            key(hwnd, 27)
+            control(hwnd, copy.name + " *")
+            click("撤销")
+            control(hwnd, copy.name)
             quit_app(proc.pid)
             assert proc.wait(60) == 0
             launch()
@@ -214,17 +328,7 @@ def exercise(engine):
                 flush=True,
             )
         finally:
-            (profile / "panel-finished").touch()
-            if probe and probe.poll() is None:
-                probe.wait(6)
-            if proc and proc.poll() is None:
-                proc.terminate()
-                proc.wait(20)
-            if copy.exists():
-                copy.chmod(stat.S_IWRITE)
-            u.SetCursorPos(cursor.x, cursor.y)
-            if previous and u.IsWindow(previous):
-                u.SetForegroundWindow(previous)
+            cleanup(profile, copy, probe, proc, cursor, previous)
 
 
 if __name__ == "__main__":

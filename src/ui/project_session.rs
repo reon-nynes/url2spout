@@ -54,6 +54,7 @@ pub(super) struct ProjectSession {
     pub(super) missing: BTreeMap<String, PathBuf>,
     pub(super) pending: Option<PendingAction>,
     pub(super) prompt: Option<Prompt>,
+    focus_unsaved_save: bool,
 }
 
 impl ProjectSession {
@@ -72,6 +73,7 @@ impl ProjectSession {
             missing: BTreeMap::new(),
             pending: None,
             prompt: None,
+            focus_unsaved_save: false,
         }
     }
     pub(super) fn home() -> Self {
@@ -110,6 +112,7 @@ impl ProjectSession {
     fn confirm_applied(&mut self) -> Next {
         if self.is_dirty() {
             self.prompt = Some(Prompt::Unsaved);
+            self.focus_unsaved_save = true;
             Next::Wait
         } else {
             Next::Execute
@@ -551,15 +554,31 @@ impl App {
                     }
                     Prompt::Unsaved => {
                         ui.label(l.t("Save applied changes before leaving this project?", "离开工程前保存已应用的更改吗？"));
-                        if ui.button(l.t("Save", "保存")).clicked() {
-                            choice = Some(Choice::Save);
-                        }
-                        if ui.button(l.t("Don't save", "不保存")).clicked() {
-                            choice = Some(Choice::Discard);
-                        }
+                        // Lay out in reading order so Tab follows the visual order too.
+                        let size = egui::vec2(90., 30.);
+                        let row_width = 3. * size.x + 2. * ui.spacing().item_spacing.x;
+                        ui.set_min_width(row_width);
+                        ui.horizontal(|ui| {
+                            let gap = (ui.available_width() - row_width).max(0.);
+                            ui.add_space(gap);
+                            for (action, label) in [
+                                (Choice::Save, l.t("Save", "保存")),
+                                (Choice::Discard, l.t("Don't Save", "不保存")),
+                                (Choice::Cancel, l.t("Cancel", "取消")),
+                            ] {
+                                let response = ui.add_sized(size, egui::Button::new(label));
+                                if action == Choice::Save && std::mem::take(&mut self.session.focus_unsaved_save) {
+                                    response.request_focus();
+                                }
+                                if response.clicked() {
+                                    response.surrender_focus();
+                                    choice = Some(action);
+                                }
+                            }
+                        });
                     }
                 }
-                if ui.button(l.t("Cancel", "取消")).clicked() {
+                if prompt != Prompt::Unsaved && ui.button(l.t("Cancel", "取消")).clicked() {
                     choice = Some(Choice::Cancel);
                 }
             });
