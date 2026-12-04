@@ -3,6 +3,7 @@ pub mod config;
 #[cfg(feature = "verification")]
 #[path = "../tests/support/driver.rs"]
 mod driver;
+pub mod history;
 pub mod language;
 mod native;
 mod runtime;
