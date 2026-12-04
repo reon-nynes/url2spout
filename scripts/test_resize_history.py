@@ -64,10 +64,24 @@ def rgb_at(image, x, y):
 
 def snapshot(tag, who, color):
     global latest_frame
-    time.sleep(0.55)
-    latest_frame = capture(hwnd)
+    expected = bytes.fromhex(color)
+
+    def painted():
+        global latest_frame
+        latest_frame = capture(hwnd)
+        return rgb_at(latest_frame, 555, 423) == expected
+
+    try:
+        wait(painted, 6)
+    except RuntimeError:
+        raise AssertionError(
+            (
+                tag,
+                rgb_at(latest_frame, 555, 423).hex(),
+                [e["name"] for e in elements(hwnd)],
+            )
+        ) from None
     rgb = rgb_at(latest_frame, 555, 423)
-    assert rgb == bytes.fromhex(color), (tag, rgb.hex())
     nodes = elements(hwnd)
     assert any(
         n["name"] == sources[who]["label"] and n["type"] == "ControlType.Text"
@@ -174,6 +188,7 @@ try:
         assert dims == (newsize if who == 1 and resized else (1920, 1080))
         assert settings.read_bytes() == initial
     click_control(hwnd, "Save project")
+    wait(lambda: settings.read_bytes() != initial, 6)
     saved = json.loads(settings.read_bytes())["sources"]
     assert saved[0]["css"] == css
     assert urljoin(settings.as_uri(), saved[0]["address"]) == Path(new).as_uri()
