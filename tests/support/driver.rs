@@ -1,6 +1,7 @@
 use crate::{
     config::Config,
     native::Api,
+    output_geometry::{OutputView, Size, SizeEdit},
     runtime::Runtime,
     source::{Canvas, Source},
 };
@@ -35,6 +36,15 @@ fn color(api: &Api, id: u64, expected: [u8; 4]) -> Result<(), String> {
         api.thumbnail(id, 1, 1).is_some_and(|data| data == expected)
     })
 }
+
+fn set_browser_size(source: &mut Source, width: u32, height: u32) -> Result<(), String> {
+    source.edit_size(SizeEdit::Resize(
+        OutputView::Browser,
+        Size { width, height },
+    ))?;
+    Ok(())
+}
+
 fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Result<(), String> {
     let mut runtime = Runtime {
         api,
@@ -47,13 +57,11 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         return Err("Could not clear cache with zero sources".into());
     }
     if kind == "LiveResize" {
-        a.canvas.width = 800;
-        a.canvas.height = 450;
+        set_browser_size(&mut a, 800, 450)?;
         a.address = format!("{}/responsive", std::env::var("URL2SPOUT_ORIGIN").unwrap());
     }
     if kind == "AdjacentSnapshot" {
-        a.canvas.width = 648;
-        a.canvas.height = 450;
+        set_browser_size(&mut a, 648, 450)?;
         a.canvas.scale = 1.25;
         a.canvas.fps = 5;
     }
@@ -155,7 +163,7 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         runtime.set_paused(1, false);
         ack("live-resumed")?;
         let mut small = a.clone();
-        small.canvas.width = 500;
+        set_browser_size(&mut small, 500, 450)?;
         runtime.apply(&small, &a, true)?;
         ack("live-undo")?;
         runtime.apply(&a, &small, true)?;
@@ -312,8 +320,7 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
             api.snapshot(1).frames > frozen
         })?;
         let mut resized = a.clone();
-        resized.canvas.width = 721;
-        resized.canvas.height = 1279;
+        set_browser_size(&mut resized, 721, 1279)?;
         resized.canvas.scale = 1.5;
         runtime.apply(&a, &resized, true)?;
         resized.css="html,body{background:red!important}@media(min-width:480px) and (max-width:482px){html,body{background:blue!important}}".into();

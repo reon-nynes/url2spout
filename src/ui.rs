@@ -14,6 +14,7 @@ use crate::{
     history::{merge_replayed, Direction, Entry, History, Playback},
     language::Language,
     native::Api,
+    output_geometry::{OutputView, Size, SizeEdit},
     runtime::Runtime,
     source::{Canvas, Source},
     source_row::{RowAction, RowIcons},
@@ -292,16 +293,17 @@ impl App {
     }
     fn apply(&mut self) {
         self.cancel_resize();
-        let Some(next) = self.selected.and_then(|id| self.drafts.get(&id)).cloned() else {
+        let Some(mut next) = self.selected.and_then(|id| self.drafts.get(&id)).cloned() else {
             return;
         };
-        let canvas_changed = self
-            .session
-            .doc
-            .sources
-            .iter()
-            .find(|s| s.id == next.id)
-            .is_some_and(|old| old.canvas != next.canvas);
+        let Some(old) = self.session.doc.sources.iter().find(|s| s.id == next.id) else {
+            return;
+        };
+        if let Err(error) = old.apply_property_sizes(&mut next) {
+            self.notice = error;
+            return;
+        }
+        let canvas_changed = old.canvas != next.canvas;
         match self.commit_source(next, true) {
             Ok(()) if canvas_changed => self.transform = transform::Transform::default(),
             Ok(()) => {}
@@ -319,9 +321,11 @@ impl App {
         else {
             return;
         };
-        next.canvas.width = width;
-        next.canvas.height = height;
-        if let Err(error) = self.commit_source(next, true) {
+        let edit = SizeEdit::Resize(OutputView::Browser, Size { width, height });
+        if let Err(error) = next
+            .edit_size(edit)
+            .and_then(|_| self.commit_source(next, true))
+        {
             self.cancel_resize();
             self.notice = error;
         }
@@ -1528,6 +1532,99 @@ mod history_tests {
     }
 
     #[test]
+    fn output_geometry_property_edits_apply_both_sizes_as_one_history_entry() {
+        let (mut app, _dir) = fixture();
+        let id = app.selected.unwrap();
+        let draft = app.drafts.get_mut(&id).unwrap();
+        draft.canvas.width = 1440;
+        draft.canvas.fps = 48;
+        draft.canvas.scale = 1.5;
+        draft.stream_size = Size {
+            width: 720,
+            height: 720,
+        };
+
+        assert!(app.session.doc.sources[0].sizes_linked);
+        app.apply();
+        let source = &app.session.doc.sources[0];
+        assert_eq!(source.canvas.width, 1440);
+        assert_eq!(source.canvas.height, 1080);
+        assert_eq!(
+            source.stream_size,
+            Size {
+                width: 720,
+                height: 720
+            }
+        );
+        assert_eq!(source.canvas.fps, 48);
+        assert_eq!(source.canvas.scale, 1.5);
+        assert!(!source.sizes_linked);
+        assert!(app.drafts[&id] == *source);
+
+        app.replay(Undo).unwrap();
+        assert!(app.history.peek(Undo).is_none());
+        assert!(app.session.doc.sources[0].sizes_linked);
+        assert_eq!(app.session.doc.sources[0].canvas.width, 1920);
+        assert_eq!(app.session.doc.sources[0].stream_size.width, 1920);
+        app.replay(Redo).unwrap();
+        assert!(!app.session.doc.sources[0].sizes_linked);
+    }
+
+    #[test]
+    fn output_geometry_binding_only_history_preserves_unrelated_draft_and_saved_state() {
+        let (mut app, dir) = fixture();
+        let mut next = app.session.doc.sources[0].clone();
+        next.edit_size(SizeEdit::Resize(
+            OutputView::Stream,
+            Size {
+                width: 720,
+                height: 720,
+            },
+        ))
+        .unwrap();
+        next.edit_size(SizeEdit::Resize(
+            OutputView::Stream,
+            Size {
+                width: 1920,
+                height: 1080,
+            },
+        ))
+        .unwrap();
+        app.commit_source(next, false).unwrap();
+        app.session = ProjectSession::active(
+            app.session.doc.clone(),
+            Some(dir.path().join("geometry.url2spout")),
+        );
+
+        let id = app.selected.unwrap();
+        let draft = app.drafts.get_mut(&id).unwrap();
+        draft.css = "body { color: red }".into();
+        draft.canvas.fps = 48;
+
+        let mut next = app.session.doc.sources[0].clone();
+        assert!(next
+            .edit_size(SizeEdit::SyncHere(OutputView::Stream))
+            .unwrap());
+        app.commit_source(next.clone(), true).unwrap();
+        assert!(!next
+            .edit_size(SizeEdit::SyncHere(OutputView::Browser))
+            .unwrap());
+        app.commit_source(next, true).unwrap();
+        assert!(app.session.is_dirty());
+        assert!(app.drafts[&id].sizes_linked);
+
+        app.replay(Undo).unwrap();
+        assert!(app.history.peek(Undo).is_none());
+        assert!(!app.session.is_dirty());
+        assert!(!app.drafts[&id].sizes_linked);
+        assert_eq!(app.drafts[&id].css, "body { color: red }");
+        assert_eq!(app.drafts[&id].canvas.fps, 48);
+        app.replay(Redo).unwrap();
+        assert!(app.session.is_dirty());
+        assert!(app.drafts[&id].sizes_linked);
+    }
+
+    #[test]
     fn replay_completed_resize_updates_runtime_and_document() {
         let (mut app, _dir) = fixture();
         app.runtime
@@ -1538,6 +1635,14 @@ mod history_tests {
         app.gesture(2, transform::Gesture::Update([1280, 720]), false);
         app.gesture(2, transform::Gesture::Commit([1280, 720]), false);
         app.resize_from_preview(2, [1280, 720]);
+        assert_eq!(
+            app.session.doc.sources[1].stream_size,
+            Size {
+                width: 1280,
+                height: 720
+            }
+        );
+        assert!(app.session.doc.sources[1].sizes_linked);
         app.select(Some(1));
 
         app.replay(Undo).unwrap();
@@ -1546,6 +1651,13 @@ mod history_tests {
         let saved = &app.session.doc;
         assert_eq!(saved.sources[1].canvas.width, 1920);
         assert_eq!(saved.sources[1].canvas.height, 1080);
+        assert_eq!(
+            saved.sources[1].stream_size,
+            Size {
+                width: 1920,
+                height: 1080
+            }
+        );
         EVENTS.with_borrow(|events| {
             assert_eq!(
                 events,
@@ -1590,6 +1702,14 @@ mod history_tests {
         assert!(!app.notice.is_empty());
         assert!(!app.file.exists());
         assert!(app.history.peek(Undo).is_none());
+        assert_eq!(
+            app.session.doc.sources[0].stream_size,
+            Size {
+                width: 1920,
+                height: 1080
+            }
+        );
+        assert!(app.session.doc.sources[0].sizes_linked);
         EVENTS.with_borrow(|events| {
             assert_eq!(
                 events,

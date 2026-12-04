@@ -6,6 +6,7 @@ mod driver;
 pub mod history;
 pub mod language;
 mod native;
+pub mod output_geometry;
 pub mod project;
 mod runtime;
 pub mod source;

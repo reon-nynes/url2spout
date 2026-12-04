@@ -1,6 +1,7 @@
 use crate::{
     config::{write_json_atomic, Config},
-    source::{Canvas, Source},
+    output_geometry::Size,
+    source::{Canvas, Source, SourceFields},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -70,6 +71,8 @@ impl ProjectDoc {
                         && source.name == saved.name
                         && source.css == saved.css
                         && source.canvas == saved.canvas
+                        && source.stream_size == saved.stream_size
+                        && source.sizes_linked == saved.sizes_linked
                 })
     }
 
@@ -183,11 +186,20 @@ struct ProjectFile {
     transparent: bool,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize)]
 #[serde(transparent)]
 struct StoredSource(#[serde(with = "ProjectSource")] Source);
 
-#[derive(Deserialize, Serialize)]
+impl<'de> Deserialize<'de> for StoredSource {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        SourceFields::deserialize(deserializer)?
+            .into_source(0)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Serialize)]
 #[serde(remote = "Source")]
 struct ProjectSource {
     #[serde(skip)]
@@ -198,6 +210,8 @@ struct ProjectSource {
     name: String,
     css: String,
     canvas: Canvas,
+    stream_size: Size,
+    sizes_linked: bool,
     #[serde(skip)]
     base_dir: Option<PathBuf>,
 }

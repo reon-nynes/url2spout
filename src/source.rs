@@ -1,4 +1,5 @@
-use serde::{Deserialize, Serialize};
+use crate::output_geometry::{OutputView, Size, SizeEdit};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::path::{Path, PathBuf};
 use url::{Host, Url};
 
@@ -129,9 +130,15 @@ impl Default for Canvas {
     }
 }
 impl Canvas {
+    fn size(self) -> Size {
+        Size {
+            width: self.width,
+            height: self.height,
+        }
+    }
+
     pub fn viewport(self) -> Result<(u32, u32), String> {
-        if !(1..=8192).contains(&self.width)
-            || !(1..=8192).contains(&self.height)
+        if !self.size().is_valid()
             || !(1..=60).contains(&self.fps)
             || !(0.5..=4.0).contains(&self.scale)
         {
@@ -143,19 +150,84 @@ impl Canvas {
         ))
     }
 }
-#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, PartialEq)]
 pub struct Source {
     pub id: u64,
-    #[serde(default)]
     pub key: String,
     pub address: String,
     pub label: String,
     pub name: String,
     pub css: String,
     pub canvas: Canvas,
+    pub stream_size: Size,
+    pub sizes_linked: bool,
     #[serde(skip)]
     pub(crate) base_dir: Option<PathBuf>,
 }
+
+#[derive(Deserialize)]
+pub(crate) struct SourceFields {
+    #[serde(default)]
+    key: String,
+    address: String,
+    label: String,
+    name: String,
+    css: String,
+    canvas: Canvas,
+    #[serde(default, deserialize_with = "present")]
+    stream_size: Option<Size>,
+    #[serde(default, deserialize_with = "present")]
+    sizes_linked: Option<bool>,
+}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+impl SourceFields {
+    pub(crate) fn into_source(self, id: u64) -> Result<Source, String> {
+        let (stream_size, sizes_linked) = match (self.stream_size, self.sizes_linked) {
+            (None, None) => (self.canvas.size(), true),
+            (Some(size), Some(linked)) => (size, linked),
+            _ => {
+                return Err("Both stream size and size synchronization state are required.".into())
+            }
+        };
+        let source = Source {
+            id,
+            key: self.key,
+            address: self.address,
+            label: self.label,
+            name: self.name,
+            css: self.css,
+            canvas: self.canvas,
+            stream_size,
+            sizes_linked,
+            base_dir: None,
+        };
+        source.validate_output_geometry()?;
+        Ok(source)
+    }
+}
+
+impl<'de> Deserialize<'de> for Source {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct SavedSource {
+            id: u64,
+            #[serde(flatten)]
+            fields: SourceFields,
+        }
+        let saved = SavedSource::deserialize(deserializer)?;
+        saved
+            .fields
+            .into_source(saved.id)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 impl Source {
     pub fn new(id: u64, address: &str, canvas: Canvas) -> Self {
         Self::with_base(id, address, canvas, None)
@@ -179,6 +251,8 @@ impl Source {
             name: String::new(),
             css: String::new(),
             canvas,
+            stream_size: canvas.size(),
+            sizes_linked: true,
             base_dir: base_dir.map(Path::to_path_buf),
         };
         s.label = s.summary();
@@ -196,6 +270,63 @@ impl Source {
         }
         s
     }
+
+    pub fn browser_size(&self) -> Size {
+        self.canvas.size()
+    }
+
+    pub fn edit_size(&mut self, edit: SizeEdit) -> Result<bool, String> {
+        let browser = self.browser_size();
+        match edit {
+            SizeEdit::Resize(view, size) => {
+                if !size.is_valid() {
+                    return Err("Use 1–8192 pixels for output width and height.".into());
+                }
+                match view {
+                    OutputView::Browser if size != browser => {
+                        self.set_browser_size(size);
+                        if self.sizes_linked {
+                            self.stream_size = size;
+                        }
+                    }
+                    OutputView::Stream if size != self.stream_size => {
+                        self.stream_size = size;
+                        self.sizes_linked = false;
+                    }
+                    _ => return Ok(false),
+                }
+            }
+            SizeEdit::SyncHere(view) => {
+                if self.sizes_linked {
+                    return Ok(false);
+                }
+                match view {
+                    OutputView::Browser => self.set_browser_size(self.stream_size),
+                    OutputView::Stream => self.stream_size = browser,
+                }
+                self.sizes_linked = true;
+            }
+        }
+        Ok(true)
+    }
+
+    fn set_browser_size(&mut self, size: Size) {
+        self.canvas.width = size.width;
+        self.canvas.height = size.height;
+    }
+
+    pub(crate) fn apply_property_sizes(&self, draft: &mut Self) -> Result<(), String> {
+        let browser = draft.browser_size();
+        let stream = draft.stream_size;
+        draft.set_browser_size(self.browser_size());
+        draft.stream_size = self.stream_size;
+        draft.sizes_linked = self.sizes_linked;
+        // Compare the stream edit with the applied stream size before a browser edit can move it.
+        draft.edit_size(SizeEdit::Resize(OutputView::Stream, stream))?;
+        draft.edit_size(SizeEdit::Resize(OutputView::Browser, browser))?;
+        Ok(())
+    }
+
     pub fn summary(&self) -> String {
         let Ok(url) = self.resolved_url() else {
             return String::new();
@@ -243,6 +374,7 @@ impl Source {
     }
     pub(crate) fn validate_properties(&self) -> Result<(), String> {
         self.canvas.viewport()?;
+        self.validate_output_geometry()?;
         if self.name.trim().is_empty()
             || self.name.len() > 200
             || !self
@@ -251,6 +383,16 @@ impl Source {
                 .all(|c| c.is_ascii_alphanumeric() || " -_.".contains(c))
         {
             return Err("Use 1–200 English letters, numbers, spaces, periods, underscores or hyphens for the sender name.".into());
+        }
+        Ok(())
+    }
+
+    fn validate_output_geometry(&self) -> Result<(), String> {
+        if !self.stream_size.is_valid() {
+            return Err("Use 1–8192 pixels for stream width and height.".into());
+        }
+        if self.sizes_linked && self.browser_size() != self.stream_size {
+            return Err("Synchronized browser and stream dimensions must match.".into());
         }
         Ok(())
     }

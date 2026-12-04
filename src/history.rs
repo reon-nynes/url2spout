@@ -139,11 +139,21 @@ pub fn merge_replayed(draft: &mut Source, from: &Source, to: &Source) {
     if from.canvas.scale != to.canvas.scale {
         draft.canvas.scale = to.canvas.scale;
     }
+    if from.stream_size.width != to.stream_size.width {
+        draft.stream_size.width = to.stream_size.width;
+    }
+    if from.stream_size.height != to.stream_size.height {
+        draft.stream_size.height = to.stream_size.height;
+    }
+    if from.sizes_linked != to.sizes_linked {
+        draft.sizes_linked = to.sizes_linked;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{merge_replayed, Direction::*, History};
+    use crate::output_geometry::{OutputView, Size, SizeEdit};
     use crate::source::{Canvas, Source};
 
     fn source(id: u64) -> Source {
@@ -152,9 +162,22 @@ mod tests {
 
     fn record_resize(history: &mut History, id: u64) {
         let before = source(id);
-        let mut after = before.clone();
-        after.canvas.width = 1280;
+        let after = resized(&before);
         history.record(before, after);
+    }
+
+    fn resized(source: &Source) -> Source {
+        let mut resized = source.clone();
+        resized
+            .edit_size(SizeEdit::Resize(
+                OutputView::Browser,
+                Size {
+                    width: 1280,
+                    height: 1080,
+                },
+            ))
+            .unwrap();
+        resized
     }
 
     #[test]
@@ -190,14 +213,14 @@ mod tests {
     #[test]
     fn width_replay_preserves_dirty_fps() {
         let before = source(1);
-        let mut after = before.clone();
-        after.canvas.width = 1280;
+        let after = resized(&before);
         let mut draft = after.clone();
         draft.canvas.fps = 48;
 
         merge_replayed(&mut draft, &after, &before);
 
         assert_eq!(draft.canvas.width, 1920);
+        assert_eq!(draft.stream_size.width, 1920);
         assert_eq!(draft.canvas.fps, 48);
     }
 }
