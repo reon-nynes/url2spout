@@ -66,6 +66,6 @@
 **接口。** 在 `src/ui/chrome.rs` 实现 `project_toolbar(ui, ...) -> Option<ProjectCommand>` 和共用的 `close_button(ui, ...) -> egui::Response`。覆盖已有 egui 小窗、属性窄屏和工程提示，不更改系统文件对话框。
 
 - [ ] 新建 `scripts/test_project_session.py`，用临时 profile 启动实际窗口和 Spout 接收端。用桌面输入触发新建、保存、另存、打开、托盘退出/取消、方形 ×。断言保存/另存文件内容、行为提示、可见窗口、接收端连续性以及重启后的最近工程。仅 Pan/Zoom 的桌面用例在第二份计划补齐。
-- [ ] 先运行 `python scripts/test_project_session.py webview2` 记录旧 UI 无该操作；落地 Coolicons 新建、打开、保存、另存和关闭资源，沿用 `assets/coolicons/LICENSE.txt`。提供中英文提示、可访问名称、整块命中和焦点样式；方形 × 在保护编辑的对话框一律等同取消。
+- [ ] 先运行 `python scripts/test_project_session.py webview2` 记录旧 UI 无该操作；落地 Coolicons 新建、打开、保存、另存和关闭资源，沿用 `assets/coolicons/LICENSE.txt`。提供中英文提示、可访问名称、整块命中和焦点样式；方形 × 在保护编辑的对话框一律等同取消。未保存提示的操作区在右下角，从左至右排列三个等高按钮「保存 / 不保存 / 取消」；验证三者的位置、初始保存焦点、Enter 和 Esc。系统另存为保持不变。
 - [ ] 更新 `scripts/background.ps1`、`benchmark.ps1`、`test-portable.ps1`、`test_live_resize.py`、`test_resize_history.py` 和 `experiments/webview2/{measure.ps1,smoke_portable.py}` 中启动用的旧默认工程种子。使用有名测试工程和最近路径；测试“工程没改”时检查持久化内容，测试未保存编辑时查运行状态。保存/重开场景显式点保存。为旧格式只保留专门的导入测试。
 - [ ] 运行 `cargo test --locked --all-targets`、`./scripts/stage.ps1 -Verification -Release` 和 `python scripts/test_project_session.py webview2 cef`。新脚本默认从 `target/<engine>-verification` 启动，使用同次构建的 receiver。人工各核对一次中英文、只读工程和窄屏关闭按钮。记录结果，更新 README 的启动/保存说明，提交 `Add project controls and verify desktop persistence`。
