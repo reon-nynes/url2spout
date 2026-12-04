@@ -14,6 +14,36 @@ use std::{
     time::{Duration, Instant},
 };
 
+struct ReceiverLock(isize);
+#[link(name = "kernel32")]
+extern "system" {
+    fn OpenMutexA(access: u32, inherit: i32, name: *const i8) -> isize;
+    fn WaitForSingleObject(object: isize, timeout: u32) -> u32;
+    fn ReleaseMutex(object: isize) -> i32;
+    fn CloseHandle(object: isize) -> i32;
+}
+impl ReceiverLock {
+    fn acquire(sender: &str) -> Result<Self, String> {
+        let name = std::ffi::CString::new(format!("{sender}_SpoutAccessMutex")).unwrap();
+        let h = unsafe { OpenMutexA(0x100001, 0, name.as_ptr()) };
+        if h == 0 {
+            return Err("Could not open receiver mutex".into());
+        }
+        if unsafe { WaitForSingleObject(h, 1000) } != 0 {
+            unsafe { CloseHandle(h) };
+            return Err("Could not acquire receiver mutex".into());
+        }
+        Ok(Self(h))
+    }
+}
+impl Drop for ReceiverLock {
+    fn drop(&mut self) {
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
+}
 fn wait(label: &str, check: impl FnMut() -> bool) -> Result<(), String> {
     wait_for(Duration::from_secs(8), label, check)
 }
@@ -212,6 +242,26 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         runtime.set_paused(1, false);
         ack("live-complete")?;
     }
+    if kind == "FrozenRecoveryUnavailable" {
+        std::env::set_var("URL2SPOUT_TEST_NO_FREEZE_BACKUP", "1");
+        runtime.set_paused(1, true);
+        let frozen = api.snapshot(1).frames;
+        std::env::set_var("URL2SPOUT_TEST_DEVICE_LOSS", "1");
+        wait("unrecoverable frozen image reported", || {
+            let s = api.snapshot(1);
+            s.failed != 0 && s.error().contains("before the frozen frame could be saved")
+        })?;
+        // Let the normal recovery timer expire. The blank replacement must
+        // never be reported as a restored publication during this freeze.
+        thread::sleep(Duration::from_millis(750));
+        if profile.join("device-recovered").exists() || api.snapshot(1).frames != frozen {
+            return Err("Claimed recovery without recoverable frozen pixels".into());
+        }
+        runtime.set_paused(1, false);
+        wait("explicit resume renders again", || {
+            profile.join("device-recovered").exists() && api.snapshot(1).frames > frozen
+        })?;
+    }
     if kind == "DeviceRecovery" {
         wait("device recreated", || {
             profile.join("device-recovered").exists()
@@ -313,29 +363,14 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         api.css(&a, true);
         thread::sleep(Duration::from_millis(400));
         let frozen_color = api.thumbnail(1, OutputView::Stream, 1, 1);
-        let mutex_name =
-            std::ffi::CString::new(format!("{}_SpoutAccessMutex", api.snapshot(1).name())).unwrap();
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn OpenMutexA(access: u32, inherit: i32, name: *const i8) -> isize;
-            fn WaitForSingleObject(object: isize, timeout: u32) -> u32;
-            fn ReleaseMutex(object: isize) -> i32;
-            fn CloseHandle(object: isize) -> i32;
-        }
-        let mutex = unsafe { OpenMutexA(0x100001, 0, mutex_name.as_ptr()) };
-        if mutex == 0 || unsafe { WaitForSingleObject(mutex, 1000) } != 0 {
-            return Err("Could not hold receiver mutex".into());
-        }
+        let mutex = ReceiverLock::acquire(&api.snapshot(1).name())?;
         if api.snapshot(1).frames != frozen {
             return Err("Published while paused".into());
         }
         runtime.stop(2);
         runtime.pause_all();
         let during_contention = api.snapshot(1).frames;
-        unsafe {
-            ReleaseMutex(mutex);
-            CloseHandle(mutex);
-        }
+        drop(mutex);
         if during_contention != frozen {
             return Err("A skipped send was counted during receiver contention".into());
         }

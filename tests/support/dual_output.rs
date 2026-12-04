@@ -101,6 +101,7 @@ pub(super) fn check(runtime: &mut Runtime, mut a: Source, profile: &Path) -> Res
         (api.begin_resize)(1);
         held = api.snapshot(1).frames;
     }
+    let lock = super::ReceiverLock::acquire(&api.snapshot(1).name())?;
     same.css.clear();
     api.css(&same, true);
     wait("held browser repaint", || {
@@ -120,10 +121,16 @@ pub(super) fn check(runtime: &mut Runtime, mut a: Source, profile: &Path) -> Res
     }
     window.expect([255, 0, 0, 255])?;
     placement.view = OutputView::Stream;
-    if (api.move_preview)(1, placement) == 0 {
-        return Err("Held stream placement failed".into());
+    if (api.move_preview)(1, placement) != 0 {
+        return Err("Asynchronous geometry move accepted a view switch".into());
+    }
+    window.expect([255, 0, 0, 255])?;
+    (api.detach_preview)(1);
+    if (api.place_preview)(1, window.hwnd, placement) == 0 {
+        return Err("Contended stream switch failed".into());
     }
     window.expect([0, 255, 255, 255])?;
+    drop(lock);
     if api.snapshot(1).frames != held {
         return Err("Stream gesture advanced the publisher before release".into());
     }
@@ -133,10 +140,20 @@ pub(super) fn check(runtime: &mut Runtime, mut a: Source, profile: &Path) -> Res
     if std::env::var_os("URL2SPOUT_TEST_DUAL_RECOVERY").is_some() {
         // Exercise different freeze transitions on the two delivery paths.
         let paused = api.snapshot(1).path == 2;
+        let lock = super::ReceiverLock::acquire(&api.snapshot(1).name())?;
+        let before_loss = api.snapshot(1).frames;
+        // A newer browser frame must diverge before we freeze. A scaled send
+        // attempting to overwrite its previous input under contention loses red.
+        a.css = "#tl {background: lime !important}".into();
+        api.css(&a, true);
+        wait("busy receiver has newer browser paint", || {
+            api.thumbnail(1, OutputView::Browser, 8, 8)
+                .is_some_and(|p| p.starts_with(&[0, 255, 0, 255]))
+        })?;
+        std::thread::sleep(std::time::Duration::from_millis(200));
         if paused {
             runtime.set_paused(1, true);
-            a.css = "#tl {background: lime !important}".into();
-            api.css(&a, true);
+
             wait("paused browser differs before device loss", || {
                 api.thumbnail(1, OutputView::Browser, 8, 8)
                     .is_some_and(|p| p.starts_with(&[0, 255, 0, 255]))
@@ -145,11 +162,22 @@ pub(super) fn check(runtime: &mut Runtime, mut a: Source, profile: &Path) -> Res
             placement.view = OutputView::Browser;
             (api.place_preview)(1, window.hwnd, placement);
             (api.begin_resize)(1);
+            a.css.clear();
+            api.css(&a, true);
             (api.offer_viewport)(1, 800, 450);
             window.expect([255, 0, 255, 255])?;
         }
-        let before_loss = api.snapshot(1).frames;
+        if !api
+            .thumbnail(1, OutputView::Stream, 8, 8)
+            .is_some_and(|p| p.starts_with(&[255, 0, 0, 255]))
+        {
+            return Err("Contended freeze lost previous scaled pixels".into());
+        }
         std::env::set_var("URL2SPOUT_TEST_DEVICE_LOSS", "1");
+        wait("device loss detected under receiver mutex", || {
+            profile.join("device-loss-detected").exists()
+        })?;
+        drop(lock);
         wait("stream preview device recreated", || {
             profile.join("device-recovered").exists()
         })?;

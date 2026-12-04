@@ -23,6 +23,7 @@ void Graphics::use_device(ID3D11Device *selected) {
   completed.Reset();
   frame.Reset();
   output.Reset();
+  previous.Reset();
   last_input = nullptr;
   has_publication = false;
   thumbnail.Reset();
@@ -80,7 +81,7 @@ void Graphics::gpu(HANDLE handle, unsigned width, unsigned height) {
   ComPtr<ID3D11Texture2D> source;
   HRESULT opened = device1->OpenSharedResource1(handle, IID_PPV_ARGS(&source));
   // Hybrid laptops can place Chromium on a different physical adapter.
-  if (FAILED(opened) && !frame) {
+  if (FAILED(opened) && !frame && !has_publication) {
     ComPtr<IDXGIFactory1> factory;
     check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)),
           "Enumerate display adapters");
@@ -198,10 +199,10 @@ bool Sender::try_send(ID3D11Texture2D *image) {
   // Hold the existing texture mutex until the replacement contains valid
   // pixels.
   ComPtr<ID3D11Texture2D> locked = m_pSharedTexture;
-  if (locked && !frame.CheckTextureAccess(locked.Get()))
+  if (locked && !reservation && !frame.CheckTextureAccess(locked.Get()))
     return false;
   if (!CheckSender(desc.Width, desc.Height, desc.Format)) {
-    if (locked)
+    if (locked && !reservation)
       frame.AllowTextureAccess(locked.Get());
     throw std::runtime_error("Spout could not register or resize the sender");
   }
@@ -210,48 +211,117 @@ bool Sender::try_send(ID3D11Texture2D *image) {
   m_pImmediateContext->CopyResource(m_pSharedTexture, image);
   m_pImmediateContext->Flush();
   frame.SetNewFrame();
-  frame.AllowTextureAccess(locked ? locked.Get() : m_pSharedTexture);
-  check(m_pd3dDevice->GetDeviceRemovedReason(), "Publish on sender adapter");
+  if (reservation) {
+    check(m_pd3dDevice->GetDeviceRemovedReason(), "Publish on sender adapter");
+    // The copy was submitted. Release before presenting to the local window.
+    unlock();
+  } else {
+    frame.AllowTextureAccess(locked ? locked.Get() : m_pSharedTexture);
+    check(m_pd3dDevice->GetDeviceRemovedReason(), "Publish on sender adapter");
+  }
   return true;
 }
-bool Sender::read(const ReadFrame &consume) {
-  auto *shared = m_pSharedTexture;
-  if (!shared || !frame.CheckTextureAccess(shared))
+void Sender::unlock() {
+  frame.AllowTextureAccess(reservation.Get());
+  reservation.Reset();
+}
+bool Sender::with_shared(const ReadFrame &operation) {
+  ComPtr<ID3D11Texture2D> shared = m_pSharedTexture;
+  if (reservation)
+    return operation(shared.Get());
+  if (!shared || !frame.CheckTextureAccess(shared.Get()))
     return false;
+  reservation = shared;
   struct Unlock {
     Sender &sender;
-    ID3D11Texture2D *shared;
     ~Unlock() {
-      sender.m_pImmediateContext->Flush();
-      sender.frame.AllowTextureAccess(shared);
+      if (sender.reservation) {
+        sender.m_pImmediateContext->Flush();
+        sender.unlock();
+      }
     }
-  } unlock{*this, shared};
-  return consume(shared);
+  } unlock{*this};
+  return operation(shared.Get());
 }
 bool Graphics::with_preview(OutputView view, const ReadFrame &consume) {
   if (view == OutputView::Browser)
     return consume(frame.Get());
   if (!has_publication || last_input)
     return consume(last_input);
-  return sender.read(consume);
+  return sender.with_shared(consume);
+}
+void Graphics::preserve_if_unsent(ID3D11Texture2D *old_shared) {
+  // An upload/resize failed after the old local input was overwritten. The
+  // previous shared texture is still locked, even if CheckSender replaced it.
+  if (last_input)
+    return;
+  D3D11_TEXTURE2D_DESC desc{};
+  old_shared->GetDesc(&desc);
+  texture(previous, desc.Width, desc.Height, desc.Format);
+  copy(previous.Get(), old_shared);
+  last_input = previous.Get();
+}
+bool Graphics::replacing_published(const std::function<bool()> &operation) {
+  return sender.with_shared([&](auto *shared) {
+    bool result;
+    try {
+      result = operation();
+    } catch (...) {
+      preserve_if_unsent(shared);
+      throw;
+    }
+    preserve_if_unsent(shared);
+    return result;
+  });
+}
+void Graphics::update_browser(bool immediate,
+                              const std::function<void()> &paint) {
+  if (last_input && last_input == frame.Get()) {
+    // Overwrite an unscaled publication in place only when the sender has
+    // granted the whole paint/send operation access to the previous version.
+    if (immediate && replacing_published([&] {
+          previous.Reset();
+          paint();
+          return true;
+        }))
+      return;
+    // The new browser image can change independently. Keep the old GPU texture
+    // intact without copying it, and capture into another buffer.
+    frame.Swap(previous);
+  }
+  paint();
 }
 ID3D11Texture2D *Graphics::publish(unsigned w, unsigned h) {
   if (!frame)
     return nullptr;
   D3D11_TEXTURE2D_DESC desc{};
   frame->GetDesc(&desc);
-  auto *result = frame.Get();
-  if (desc.Width != w || desc.Height != h ||
-      desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
-    writing(output.Get());
-    texture(output, w, h, DXGI_FORMAT_B8G8R8A8_UNORM);
-    scale(frame.Get(), output.Get());
-    result = output.Get();
-  }
-  if (!sender.try_send(result))
+  const bool scaled = desc.Width != w || desc.Height != h ||
+                      desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM;
+  auto send = [&]() {
+    auto *result = frame.Get();
+    if (scaled) {
+      writing(output.Get());
+      texture(output, w, h, DXGI_FORMAT_B8G8R8A8_UNORM);
+      scale(frame.Get(), output.Get());
+      result = output.Get();
+    }
+    if (!sender.try_send(result))
+      return false;
+    last_input = result;
+    has_publication = true;
+    if (scaled)
+      previous.Reset();
+    return true;
+  };
+  // A failed send must not destroy the last successfully scaled image either.
+  // Reserve access before using its storage for another shader draw.
+  if (scaled && last_input && last_input == output.Get()) {
+    if (!replacing_published(send))
+      return nullptr;
+  } else if (!send())
     return nullptr;
-  has_publication = true;
-  return last_input = result;
+  return last_input;
 }
 std::optional<FrozenFrame> Graphics::save_frozen() {
   std::optional<FrozenFrame> saved;

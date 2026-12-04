@@ -20,8 +20,11 @@ struct FrozenFrame {
   std::vector<uint8_t> bgra;
 };
 class Sender : public spoutDX {
+  ComPtr<ID3D11Texture2D> reservation;
+  void unlock();
+
 public:
-  bool read(const ReadFrame &consume);
+  bool with_shared(const ReadFrame &operation);
   bool try_send(ID3D11Texture2D *texture);
 };
 class Graphics {
@@ -35,6 +38,8 @@ public:
   bool with_preview(OutputView view, const ReadFrame &consume);
   std::optional<FrozenFrame> save_frozen();
   bool restore(const FrozenFrame &frozen);
+  // Wrap a complete browser paint, including its publication decision.
+  void update_browser(bool immediate, const std::function<void()> &paint);
   void capture(ID3D11Texture2D *source);
   void gpu(HANDLE handle, unsigned width, unsigned height);
   void pixels(const void *data, unsigned width, unsigned height);
@@ -54,6 +59,10 @@ private:
   ComPtr<ID3D11PixelShader> pixel;
   ComPtr<ID3D11SamplerState> sampler;
   Sender sender;
+  // Used only when a browser paint actually diverges from an unscaled stream.
+  ComPtr<ID3D11Texture2D> previous;
+  bool replacing_published(const std::function<bool()> &operation);
+  void preserve_if_unsent(ID3D11Texture2D *old_shared);
   bool has_publication = false;
   // Borrowed only until that particular texture is next written or released.
   ID3D11Texture2D *last_input = nullptr;

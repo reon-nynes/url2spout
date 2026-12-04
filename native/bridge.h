@@ -41,5 +41,6 @@ struct Api {
   };
   int (*place_preview)(uint64_t, intptr_t, Placement);
   void (*detach_preview)(uint64_t);
+  // Geometry only. A view change must use synchronous place_preview.
   int (*move_preview)(uint64_t, Placement);
 };

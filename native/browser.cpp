@@ -1,4 +1,5 @@
 #include "bridge.h"
+#include "preview_moves.h"
 #include "texture_preview.h"
 #include "viewport_offers.h"
 
@@ -41,7 +42,7 @@ template <typename F> auto on_ui(F fn) -> decltype(fn()) {
   return result.get();
 }
 ViewportOffers offers;
-LatestOffers<Api::Placement> placements;
+PreviewMoves placements;
 std::atomic<int> open_browsers{0};
 class Page final : public CefClient,
                    public CefRenderHandler,
@@ -228,19 +229,22 @@ public:
       return;
 #endif
     try {
-      copy();
-      ++browser_frames;
+      graphics.update_browser(!retry_scheduled && !holding && !paused, [&] {
+        copy();
+        ++browser_frames;
+#ifdef URL2SPOUT_VERIFY
+        if (!received)
+          trace_repaint("eligible");
+#endif
+        received = true;
+        // Playing sources can show progressive paints. A source paused at
+        // startup must wait for the loaded view invalidated in OnLoadEnd before
+        // freezing.
+        received_document = first_document_loaded;
+        publish();
+      });
       if (selected == OutputView::Browser)
         display.present(graphics.browser_frame());
-#ifdef URL2SPOUT_VERIFY
-      if (!received)
-        trace_repaint("eligible");
-#endif
-      received = true;
-      // Playing sources can show progressive paints. A source paused at startup
-      // must wait for the loaded view invalidated in OnLoadEnd before freezing.
-      received_document = first_document_loaded;
-      publish();
     } catch (const std::exception &e) {
       error = e.what();
       if (!pixel)
@@ -375,7 +379,7 @@ void stop(Page &p) {
     p.browser->GetHost()->CloseBrowser(true);
 }
 void close(uint64_t id) {
-  placements.take(id);
+  placements.detach(id);
   offers.take(id);
   on_ui([=] {
     auto it = pages.find(id);
@@ -518,35 +522,36 @@ int preview(uint64_t id, OutputView view, unsigned w, unsigned h,
   }
 }
 int place_preview(uint64_t id, intptr_t hwnd, Api::Placement placement) {
+  placements.detach(id);
   try {
-    return on_ui([=] {
+    auto attached = on_ui([=] {
       auto p = pages.at(id);
-      p->selected = placement.view;
-      return p->graphics.with_preview(p->selected, [&](auto *image) {
+      bool ok = p->graphics.with_preview(placement.view, [&](auto *image) {
         return p->display.attach(hwnd, placement, p->graphics.capture_device(),
                                  image);
       });
+      if (ok)
+        p->selected = placement.view;
+      return ok;
     });
+    if (attached)
+      placements.attach(id, placement.view);
+    return attached;
   } catch (...) {
     return 0;
   }
 }
 int move_preview(uint64_t id, Api::Placement placement) {
-  if (!placements.put(id, placement))
-    return 1;
+  const auto result = placements.put(id, placement);
+  if (result != PreviewMoves::post)
+    return result == PreviewMoves::queued;
   if (CefPostTask(TID_UI, new Action([id] {
                     auto p = placements.take(id);
                     auto it = pages.find(id);
                     if (p && it != pages.end()) {
                       auto &page = *it->second;
-                      page.display.place(*p);
-                      if (page.selected != p->view) {
-                        page.selected = p->view;
-                        page.graphics.with_preview(p->view, [&](auto *image) {
-                          page.display.present(image);
-                          return true;
-                        });
-                      }
+                      if (page.selected == p->view)
+                        page.display.place(*p);
                     }
                   })))
     return 1;
@@ -554,7 +559,7 @@ int move_preview(uint64_t id, Api::Placement placement) {
   return 0;
 }
 void detach_preview(uint64_t id) {
-  placements.take(id);
+  placements.detach(id);
   on_ui([=] {
     if (auto it = pages.find(id); it != pages.end())
       it->second->display.detach();

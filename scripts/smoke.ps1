@@ -1,4 +1,4 @@
-param([ValidateSet('GpuOverlay','PixelOverlay','Fallback','DeviceRecovery','Lifecycle','Profile','LiveResize','ResizeWatchdog','AdjacentSnapshot','DualOutput')][string]$Case='GpuOverlay',[switch]$FenceDeviceLoss,[ValidateSet('GpuOverlay','PixelOverlay')][Alias('LiveFrameMode')][string]$FrameMode='GpuOverlay',[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'target/webview2-verification'))
+param([ValidateSet('GpuOverlay','PixelOverlay','Fallback','DeviceRecovery','Lifecycle','Profile','LiveResize','ResizeWatchdog','AdjacentSnapshot','DualOutput','FrozenRecoveryUnavailable')][string]$Case='GpuOverlay',[switch]$FenceDeviceLoss,[ValidateSet('GpuOverlay','PixelOverlay')][Alias('LiveFrameMode')][string]$FrameMode='GpuOverlay',[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'target/webview2-verification'))
 $ErrorActionPreference='Stop'
 if ($Case -eq 'DualOutput' -and !$PSBoundParameters.ContainsKey('FrameMode')) {
     & (Join-Path $AppDir 'graphics_check.exe')
@@ -23,7 +23,7 @@ $env:URL2SPOUT_FRAME_MODE=if($Case -in 'LiveResize','Lifecycle','DualOutput'){$F
 $isCef=Test-Path (Join-Path $AppDir 'libcef.dll')
 # CEF flushes its profile after releasing the last sender.
 $shutdownMs=if($isCef){60000}else{15000}
-if($isCef -and $Case -eq 'DeviceRecovery'){throw 'DeviceRecovery exercises the WebView2 device-removal handler.'}
+if($isCef -and $Case -in 'DeviceRecovery','FrozenRecoveryUnavailable'){throw 'DeviceRecovery exercises the WebView2 device-removal handler.'}
 if($Case -eq 'DualOutput' -and !$isCef){$env:URL2SPOUT_TEST_DUAL_RECOVERY='1'}
 if($Case -eq 'DualOutput'){$env:URL2SPOUT_TEST_FILE=(Resolve-Path (Join-Path $root 'tests/fixtures/dual-static.html')).Path}
 if($Case -eq 'LiveResize'){$env:URL2SPOUT_TEST_FILE=(Resolve-Path (Join-Path $root 'tests/fixtures/responsive.html')).Path}

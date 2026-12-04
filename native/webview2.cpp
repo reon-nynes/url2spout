@@ -1,6 +1,7 @@
 #include "bridge.h"
 #include "desktop_preview.h"
 #include "graphics.h"
+#include "preview_moves.h"
 #include "snapshot.h"
 #include "texture_preview.h"
 #include "viewport_offers.h"
@@ -40,7 +41,7 @@ ComPtr<ICoreWebView2Environment3> environment;
 ComPtr<IWICImagingFactory> imaging;
 fs::path profile;
 ViewportOffers offers;
-LatestOffers<Api::Placement> placements;
+PreviewMoves placements;
 constexpr UINT move_message = WM_APP + 47;
 uint64_t next_generation = 0;
 struct Page;
@@ -62,7 +63,7 @@ struct Page : std::enable_shared_from_this<Page> {
   std::unique_ptr<Graphics> gpu;
   std::optional<FrozenFrame> frozen;
   Clock::time_point next_backup{};
-  bool browser_thumbnail_requested = false;
+  bool browser_thumbnail_requested = false, frozen_unavailable = false;
   const uint64_t id;
   uint64_t generation = 0, frames = 0, revision = 0;
   unsigned w, h, fps, retries = 0;
@@ -351,10 +352,13 @@ struct Page : std::enable_shared_from_this<Page> {
       pending = true;
     publish();
   }
+  bool ready_to_publish(Clock::time_point now) const {
+    return gpu && document_started && !holding && !awaiting_initial_paint &&
+           !(paused && published_document) && now >= deadline;
+  }
   void publish() {
     auto now = Clock::now();
-    if (!gpu || !document_started || holding || awaiting_initial_paint ||
-        (paused && published_document) || !pending || now < deadline)
+    if (!pending || !ready_to_publish(now))
       return;
     if (auto *sent = gpu->publish(committed.stream_w, committed.stream_h)) {
       ++frames;
@@ -385,11 +389,13 @@ struct Page : std::enable_shared_from_this<Page> {
     if (GetEnvironmentVariableW(L"URL2SPOUT_TEST_HOLD_CAPTURES", nullptr, 0))
       return;
 #endif
-    gpu->capture(texture.Get());
-    ++browser_frames;
-    pending = true;
-    have_capture = true;
-    publish();
+    gpu->update_browser(ready_to_publish(Clock::now()), [&] {
+      gpu->capture(texture.Get());
+      ++browser_frames;
+      pending = true;
+      have_capture = true;
+      publish();
+    });
   }
   using Json = winrt::Windows::Data::Json::JsonObject;
   using JsonValue = winrt::Windows::Data::Json::JsonValue;
@@ -543,11 +549,15 @@ struct Page : std::enable_shared_from_this<Page> {
                                               nullptr, 0))
                     return S_OK;
 #endif
-                  self->gpu->pixels(self->pixels.data(), self->w, self->h);
-                  ++self->browser_frames;
-                  self->have_capture = true;
-                  self->pending = true;
-                  self->publish();
+                  self->gpu->update_browser(
+                      self->ready_to_publish(Clock::now()), [&] {
+                        self->gpu->pixels(self->pixels.data(), self->w,
+                                          self->h);
+                        ++self->browser_frames;
+                        self->have_capture = true;
+                        self->pending = true;
+                        self->publish();
+                      });
                 } catch (...) {
                   self->handle_failure(problem());
                 }
@@ -577,6 +587,10 @@ struct Page : std::enable_shared_from_this<Page> {
     if ((!holding && !paused) || !gpu || !frames || frozen || recovering ||
         Clock::now() < next_backup)
       return;
+#ifdef URL2SPOUT_VERIFY
+    if (GetEnvironmentVariableW(L"URL2SPOUT_TEST_NO_FREEZE_BACKUP", nullptr, 0))
+      return;
+#endif
     next_backup = Clock::now() + 100ms;
     try {
       frozen = gpu->save_frozen();
@@ -592,12 +606,20 @@ struct Page : std::enable_shared_from_this<Page> {
     }
   }
   void schedule_recovery() {
+#ifdef URL2SPOUT_VERIFY
+    if (injected)
+      std::ofstream(profile / "device-loss-detected") << "1";
+#endif
     ++revision;
     // The old revision's eventual reply cannot clear this flag. Preserve
     // needs_paint_fence so the recreated device waits for a fresh reply.
     fence_inflight = false;
     stop_capture();
     have_capture = false;
+    // A physical removal/allocation failure can predate the freeze readback.
+    // Never report that this frozen image was restored without recoverable
+    // bytes.
+    frozen_unavailable = (paused || holding) && frames && !frozen;
     gpu.reset();
     recovering = true;
     retry_at = Clock::now() + 500ms;
@@ -617,6 +639,11 @@ struct Page : std::enable_shared_from_this<Page> {
   void tick() {
     auto now = Clock::now();
     if (recovering) {
+      if ((paused || holding) && frames && !frozen) {
+        frozen_unavailable = true;
+        return;
+      }
+      frozen_unavailable = false;
       if (now < retry_at)
         return;
       try {
@@ -705,10 +732,9 @@ struct Page : std::enable_shared_from_this<Page> {
     if (!hwnd || !visual || !gpu)
       return false;
     detach_display();
-    selected = placement.view;
     try {
-      if (selected == OutputView::Stream) {
-        if (!gpu->with_preview(selected, [&](auto *image) {
+      if (placement.view == OutputView::Stream) {
+        if (!gpu->with_preview(placement.view, [&](auto *image) {
               return stream_display.attach(hwnd, placement,
                                            gpu->capture_device(), image);
             }))
@@ -722,6 +748,7 @@ struct Page : std::enable_shared_from_this<Page> {
         display.place(placement.panel, placement.clip,
                       placement.pixels_per_point);
       }
+      selected = placement.view;
       display_hwnd = hwnd;
       return true;
     } catch (...) {
@@ -747,7 +774,11 @@ struct Page : std::enable_shared_from_this<Page> {
     strncpy_s(s.name, gpu ? gpu->registered_name().c_str() : name.c_str(),
               _TRUNCATE);
     strncpy_s(s.error,
-              recovering ? "Reconnecting graphics device" : error.c_str(),
+              frozen_unavailable
+                  ? "Graphics device lost before the frozen frame could be "
+                    "saved. Resume or finish the resize to reconnect."
+              : recovering ? "Reconnecting graphics device"
+                           : error.c_str(),
               _TRUNCATE);
   }
 };
@@ -777,8 +808,8 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         try {
           auto &p = *page->second;
           if (placement->view != p.selected)
-            p.place_display(p.display_hwnd, *placement);
-          else if (p.selected == OutputView::Stream)
+            return 0;
+          if (p.selected == OutputView::Stream)
             p.stream_display.place(*placement);
           else
             p.display.place(placement->panel, placement->clip,
@@ -886,7 +917,7 @@ void remove_page(uint64_t id) {
     KillTimer(host, 1);
 }
 void close_page(uint64_t id) {
-  placements.take(id);
+  placements.detach(id);
   offers.take(id);
   on_sta([=] { remove_page(id); });
 }
@@ -1017,11 +1048,15 @@ int preview(uint64_t id, OutputView view, unsigned w, unsigned h,
 // The source visual stays untransformed. This surface samples that visual
 // in compositor space, independently of the capture pool and sender.
 int place_preview(uint64_t id, intptr_t hwnd, Api::Placement placement) {
+  placements.detach(id);
   try {
-    return on_sta([=] {
+    auto attached = on_sta([=] {
       auto p = pages.at(id);
       return p->place_display(hwnd, placement);
     });
+    if (attached)
+      placements.attach(id, placement.view);
+    return attached;
   } catch (...) {
     return 0;
   }
@@ -1034,15 +1069,16 @@ int move_preview(uint64_t id, Api::Placement placement) {
     std::ofstream(profile / "moves-during-stall", std::ios::app)
         << placement.panel.right << "\n";
 #endif
-  if (!placements.put(id, placement))
-    return 1;
+  const auto result = placements.put(id, placement);
+  if (result != PreviewMoves::post)
+    return result == PreviewMoves::queued;
   if (PostMessageW(host, move_message, id, 0))
     return 1;
   placements.take(id);
   return 0;
 }
 void detach_preview(uint64_t id) {
-  placements.take(id);
+  placements.detach(id);
   with_page(id, [](Page &p) { p.detach_display(); });
 }
 using CacheResult = std::shared_ptr<std::promise<bool>>;
