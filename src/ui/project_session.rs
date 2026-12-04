@@ -192,6 +192,7 @@ impl App {
     }
     pub(super) fn request_action(&mut self, action: PendingAction, ctx: &egui::Context) {
         if !self.quitting {
+            self.cancel_resize();
             let next = self
                 .session
                 .request_action(action, self.dirty_draft().is_some());
@@ -306,6 +307,7 @@ impl App {
         for id in self.runtime.active.keys().copied().collect::<Vec<_>>() {
             self.runtime.stop(id);
         }
+        self.tool = ToolMode::default();
         self.session = next;
         self.session.missing = missing;
         self.history = History::default();

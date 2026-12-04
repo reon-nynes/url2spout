@@ -7,7 +7,9 @@ use project_session::*;
 use std::path::Path;
 mod chrome;
 mod lifecycle;
+mod output_tools;
 use crate::native::PreviewPlacement;
+use crate::workspace_state::{ViewPair, ViewPose};
 use crate::{
     appearance,
     config::Config,
@@ -22,6 +24,7 @@ use crate::{
     tray::Tray,
 };
 use eframe::egui::{self, Color32, RichText, Vec2, ViewportCommand};
+use output_tools::ToolMode;
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -130,6 +133,8 @@ struct App {
     hidden: bool,
     quitting: bool,
     resize_owner: Option<u64>,
+    tool: ToolMode,
+    fallback_views: BTreeMap<(WorkspaceKey, String), ViewPair>,
     transform: transform::Transform,
     preview: Option<egui::TextureHandle>,
     placed: Option<(u64, PreviewPlacement)>,
@@ -202,6 +207,8 @@ impl App {
             hidden: false,
             quitting: false,
             resize_owner: None,
+            tool: ToolMode::default(),
+            fallback_views: BTreeMap::new(),
             transform: transform::Transform::default(),
             preview: None,
             placed: None,
@@ -256,7 +263,11 @@ impl App {
                 self.resize_owner = Some(id);
                 (self.runtime.api.begin_resize)(id);
             }
-            Update([w, h]) if self.resize_owner == Some(id) && self.can_preview(id, minimized) => {
+            Update([w, h])
+                if self.tool.view() == OutputView::Browser
+                    && self.resize_owner == Some(id)
+                    && self.can_preview(id, minimized) =>
+            {
                 if self.gesture_started.is_some() {
                     self.gesture_offers += 1;
                 }
@@ -273,7 +284,6 @@ impl App {
     fn select(&mut self, id: Option<u64>) {
         self.flush_workspace();
         self.cancel_resize();
-        self.transform = transform::Transform::default();
         self.selected = id;
         if let Some(source) = self.session.doc.sources.iter().find(|s| Some(s.id) == id) {
             self.drafts
@@ -305,11 +315,8 @@ impl App {
             self.notice = error;
             return;
         }
-        let canvas_changed = old.canvas != next.canvas;
-        match self.commit_source(next, true) {
-            Ok(()) if canvas_changed => self.transform = transform::Transform::default(),
-            Ok(()) => {}
-            Err(error) => self.notice = error,
+        if let Err(error) = self.commit_source(next, true) {
+            self.notice = error;
         }
     }
     fn resize_from_preview(&mut self, id: u64, [width, height]: [u32; 2]) {
@@ -323,7 +330,7 @@ impl App {
         else {
             return;
         };
-        let edit = SizeEdit::Resize(OutputView::Browser, Size { width, height });
+        let edit = SizeEdit::Resize(self.tool.view(), Size { width, height });
         if let Err(error) = next
             .edit_size(edit)
             .and_then(|_| self.commit_source(next, true))
@@ -378,11 +385,17 @@ impl App {
         if let Some(draft) = self.drafts.get_mut(&before.id) {
             merge_replayed(draft, &before, current);
         }
-        let entry = record.then(|| (before, current.clone()));
+        // A history replay that re-links sizes keeps today's observation point.
+        // When splitting a linked pair, both sides start at its shared pose.
+        let align = before.sizes_linked != current.sizes_linked && (before.sizes_linked || !record);
+        let after = record.then(|| current.clone());
         self.last_preview = None;
         self.preview = None;
         self.next_preview = Instant::now();
-        if let Some((before, after)) = entry {
+        if align {
+            self.align_poses(&before, self.pose(&before));
+        }
+        if let Some(after) = after {
             self.history.record(before, after);
         }
         Ok(())
@@ -671,7 +684,22 @@ impl App {
                     l.t("Spout sender name", "Spout 发送端名称"),
                     &mut draft.name,
                 );
-                canvas(ui, &mut draft.canvas, l);
+                let browser = self.tool.view() == OutputView::Browser;
+                ui.strong(if browser {
+                    l.t("Browser dimensions", "浏览器尺寸")
+                } else {
+                    l.t("Stream dimensions", "流尺寸")
+                });
+                if browser {
+                    canvas(ui, &mut draft.canvas, l);
+                } else {
+                    dimensions(
+                        ui,
+                        &mut draft.stream_size.width,
+                        &mut draft.stream_size.height,
+                        l,
+                    );
+                }
                 ui.separator();
                 egui::CollapsingHeader::new(l.t("Custom CSS", "自定义 CSS"))
                     .id_salt("source-css")
@@ -746,10 +774,14 @@ impl App {
                         });
                     });
                 });
+                let size = match self.tool.view() {
+                    OutputView::Browser => s.browser_size(),
+                    OutputView::Stream => s.stream_size,
+                };
                 let [width, height] = self
                     .transform
                     .pending_size()
-                    .unwrap_or([s.canvas.width, s.canvas.height]);
+                    .unwrap_or([size.width, size.height]);
                 ui.horizontal(|ui| {
                     self.row_icons
                         .show_status(ui, l, self.runtime.active.get(&s.id));
@@ -760,8 +792,13 @@ impl App {
                 });
                 ui.add_space(4.);
                 ui.separator();
+                self.output_toolbar(ui, &s);
                 ui.horizontal(|ui| {
-                    ui.strong(l.t("Preview", "预览"));
+                    ui.small(if s.sizes_linked {
+                        l.t("Sizes linked", "尺寸已同步")
+                    } else {
+                        l.t("Independent sizes", "尺寸独立")
+                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let label = if self.config.energy_saving {
                             l.t("Show preview", "显示预览")
@@ -785,15 +822,18 @@ impl App {
                         }
                     });
                 });
-                ui.small(l.t(
-                    "Drag a corner to resize · Hold Shift to keep proportions",
-                    "拖动角点调整尺寸 · 按住 Shift 锁定宽高比",
-                ));
+                let view = self.tool.view();
+                let size = match view {
+                    OutputView::Browser => s.browser_size(),
+                    OutputView::Stream => s.stream_size,
+                };
+                let mut pose = self.pose(&s);
+                let old_pose = pose;
                 let active = self.runtime.active.get(&s.id);
                 let name = active
                     .map(|a| a.stats.name())
                     .filter(|n| !n.is_empty())
-                    .unwrap_or(s.name);
+                    .unwrap_or_else(|| s.name.clone());
                 egui::TopBottomPanel::bottom("sender-name").show_inside(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.colored_label(
@@ -824,14 +864,19 @@ impl App {
                     }
                 }
                 let available = ui.available_size().max(Vec2::splat(1.));
-                let dims = Vec2::new(s.canvas.width as f32, s.canvas.height as f32);
+                let dims = Vec2::new(size.width as f32, size.height as f32);
                 let (area, _) = ui.allocate_exact_size(available, egui::Sense::hover());
-                let (rect, gestures) =
-                    self.transform
-                        .interact(ui, s.id, area, [s.canvas.width, s.canvas.height]);
+                let blocked = self.history_modal(ctx) || ctx.memory(|m| m.any_popup_open());
+                let (rect, gestures) = if blocked {
+                    (
+                        transform::page_rect(area, size, pose),
+                        self.transform.cancel().into_iter().collect(),
+                    )
+                } else {
+                    self.transform.interact(ui, s.id, area, size, &mut pose)
+                };
                 let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
                 let can_preview = self.can_preview(s.id, minimized);
-                let view = OutputView::Browser;
                 if self
                     .last_preview
                     .is_some_and(|(id, previous, _)| id != s.id || previous != view)
@@ -840,10 +885,7 @@ impl App {
                     self.last_preview = None;
                     self.next_preview = Instant::now();
                 }
-                let direct = if can_preview
-                    && !self.history_modal(ctx)
-                    && !ctx.memory(|m| m.any_popup_open())
-                {
+                let direct = if can_preview && !blocked {
                     let px = ctx.pixels_per_point();
                     let placement = PreviewPlacement::new(
                         view,
@@ -918,11 +960,20 @@ impl App {
                 painter.rect_filled(rect, 3., Color32::from_rgb(51, 57, 58));
                 if can_preview && (direct || self.preview.is_some()) {
                     let side = 11.;
-                    let mut row = 0;
-                    let mut y = rect.top();
-                    while y < rect.bottom() {
-                        let mut x = rect.left() + if row % 2 == 0 { 0. } else { side };
-                        while x < rect.right() {
+                    let visible = painter.clip_rect();
+                    let row0 = ((visible.top() - rect.top()) / side).floor();
+                    let col0 = ((visible.left() - rect.left()) / side).floor();
+                    let mut row = row0 as i32;
+                    let mut y = rect.top() + row0 * side;
+                    while y < visible.bottom() {
+                        let mut x = rect.left()
+                            + col0 * side
+                            + if (col0 as i32 + row) % 2 == 0 {
+                                0.
+                            } else {
+                                side
+                            };
+                        while x < visible.right() {
                             painter.rect_filled(
                                 egui::Rect::from_min_size(egui::pos2(x, y), Vec2::splat(side)),
                                 0.,
@@ -958,6 +1009,10 @@ impl App {
                     );
                 }
                 transform::paint(ui, area, rect);
+                if old_pose != pose {
+                    self.navigate(&s, pose);
+                    ctx.request_repaint();
+                }
                 for event in gestures {
                     self.gesture(s.id, event, minimized);
                     ctx.request_repaint();
@@ -1159,7 +1214,6 @@ impl eframe::App for App {
                 self.cancel_resize();
                 self.flush_workspace();
                 self.hidden = true;
-                self.transform = transform::Transform::default();
                 self.preview = None;
                 self.last_preview = None;
             }
@@ -1312,21 +1366,34 @@ fn html_file(l: Language) -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 fn canvas(ui: &mut egui::Ui, c: &mut Canvas, l: Language) {
+    dimensions(ui, &mut c.width, &mut c.height, l);
+    let hint = appearance::muted(ui);
+    frame_settings(ui, c, l, hint);
+}
+fn dimensions(ui: &mut egui::Ui, width: &mut u32, height: &mut u32, l: Language) {
     let hint = appearance::muted(ui);
     ui.columns(2, |col| {
         col[0].colored_label(hint, l.t("Width", "宽度"));
-        col[0].add(
-            egui::DragValue::new(&mut c.width)
-                .range(1..=8192)
-                .suffix(" px"),
-        );
+        col[0].add(egui::DragValue::new(width).range(1..=8192).suffix(" px"));
         col[1].colored_label(hint, l.t("Height", "高度"));
-        col[1].add(
-            egui::DragValue::new(&mut c.height)
-                .range(1..=8192)
-                .suffix(" px"),
-        );
+        col[1].add(egui::DragValue::new(height).range(1..=8192).suffix(" px"));
     });
+    ui.horizontal_wrapped(|ui| {
+        for (label, w, h) in [
+            ("720p", 1280, 720),
+            ("1080p", 1920, 1080),
+            (l.t("Portrait", "竖屏"), 720, 1280),
+            ("4K", 3840, 2160),
+        ] {
+            if ui.small_button(label).clicked() {
+                *width = w;
+                *height = h;
+            }
+        }
+    });
+}
+
+fn frame_settings(ui: &mut egui::Ui, c: &mut Canvas, l: Language, hint: Color32) {
     ui.columns(2, |col| {
         col[0].colored_label(hint, l.t("Frame rate", "帧率"));
         col[0].add(
@@ -1341,19 +1408,6 @@ fn canvas(ui: &mut egui::Ui, c: &mut Canvas, l: Language) {
                 .range(0.5..=4.0)
                 .suffix("×"),
         );
-    });
-    ui.horizontal_wrapped(|ui| {
-        for (label, w, h) in [
-            ("720p", 1280, 720),
-            ("1080p", 1920, 1080),
-            (l.t("Portrait", "竖屏"), 720, 1280),
-            ("4K", 3840, 2160),
-        ] {
-            if ui.small_button(label).clicked() {
-                c.width = w;
-                c.height = h;
-            }
-        }
     });
 }
 
@@ -1403,6 +1457,8 @@ mod history_tests {
             hidden: false,
             quitting: false,
             resize_owner: None,
+            tool: ToolMode::default(),
+            fallback_views: BTreeMap::new(),
             transform: transform::Transform::default(),
             preview: None,
             placed: None,
