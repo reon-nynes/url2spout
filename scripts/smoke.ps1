@@ -1,4 +1,4 @@
-param([ValidateSet('GpuOverlay','PixelOverlay','Fallback','DeviceRecovery','Lifecycle','Profile','LiveResize','ResizeWatchdog','AdjacentSnapshot')][string]$Case='GpuOverlay',[ValidateSet('GpuOverlay','PixelOverlay')][Alias('LiveFrameMode')][string]$FrameMode='GpuOverlay',[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'target/webview2-verification'))
+param([ValidateSet('GpuOverlay','PixelOverlay','Fallback','DeviceRecovery','Lifecycle','Profile','LiveResize','ResizeWatchdog','AdjacentSnapshot')][string]$Case='GpuOverlay',[switch]$FenceDeviceLoss,[ValidateSet('GpuOverlay','PixelOverlay')][Alias('LiveFrameMode')][string]$FrameMode='GpuOverlay',[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'target/webview2-verification'))
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $app=Join-Path $AppDir 'url2spout.exe'
@@ -19,6 +19,7 @@ if($Case -eq 'AdjacentSnapshot'){
     if($isCef){throw 'AdjacentSnapshot verifies WebView2 CapturePreview paint settlement.'}
     $env:URL2SPOUT_FRAME_MODE='PixelOverlay'
     $env:URL2SPOUT_TEST_FENCE_DELAY='1'
+    if($FenceDeviceLoss){$env:URL2SPOUT_TEST_FENCE_DEVICE_LOSS='1'}
     $env:URL2SPOUT_TEST_FILE=(Resolve-Path (Join-Path $root 'tests/fixtures/adjacent-static.html')).Path
 }
 $server=$null
@@ -94,7 +95,7 @@ try {
     }
 } finally {
     if ($server -and !$server.HasExited) {$server.Kill()}
-    foreach ($key in 'URL2SPOUT_PROFILE','URL2SPOUT_TEST_FILE','URL2SPOUT_TEST_NAME','URL2SPOUT_FRAME_MODE','URL2SPOUT_CASE','URL2SPOUT_ORIGIN','URL2SPOUT_TEST_CAPTURE_UNAVAILABLE','URL2SPOUT_TEST_DEVICE_LOSS','URL2SPOUT_TEST_NO_CEF_PAINT','URL2SPOUT_TEST_STALE_PNG','URL2SPOUT_TEST_FENCE_DELAY') {
+    foreach ($key in 'URL2SPOUT_PROFILE','URL2SPOUT_TEST_FILE','URL2SPOUT_TEST_NAME','URL2SPOUT_FRAME_MODE','URL2SPOUT_CASE','URL2SPOUT_ORIGIN','URL2SPOUT_TEST_CAPTURE_UNAVAILABLE','URL2SPOUT_TEST_DEVICE_LOSS','URL2SPOUT_TEST_NO_CEF_PAINT','URL2SPOUT_TEST_STALE_PNG','URL2SPOUT_TEST_FENCE_DELAY','URL2SPOUT_TEST_FENCE_DEVICE_LOSS') {
         Remove-Item "Env:$key" -ErrorAction SilentlyContinue
     }
 }

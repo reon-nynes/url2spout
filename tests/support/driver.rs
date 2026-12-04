@@ -93,9 +93,24 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         if api.snapshot(1).frames != frozen {
             return Err("Published a snapshot before the delayed paint fence".into());
         }
+        let recover = std::env::var_os("URL2SPOUT_TEST_FENCE_DEVICE_LOSS").is_some();
+        if recover {
+            wait("device recreated during delayed renderer reply", || {
+                profile.join("device-recovered").exists()
+            })?;
+            thread::sleep(Duration::from_millis(300));
+            if api.snapshot(1).frames != frozen {
+                return Err(
+                    "Recovered sender published before a fresh paint acknowledgment".into(),
+                );
+            }
+        }
         wait("first adjacent-sized publication", || {
             api.snapshot(1).frames > frozen
         })?;
+        if recover && !profile.join("recovered-paint-ack").exists() {
+            return Err("Recovery bypassed the resize paint acknowledgment".into());
+        }
         if api.thumbnail(1, 1, 1).as_deref() != Some(&[0, 0, 255, 255])
             || api.snapshot(1).frames != frozen + 1
         {

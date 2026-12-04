@@ -406,10 +406,27 @@ struct Page : std::enable_shared_from_this<Page> {
                       !reply.GetNamedObject(L"result").GetNamedBoolean(L"value",
                                                                        false))
                     throw hresult_error(E_FAIL);
+#ifdef URL2SPOUT_VERIFY
+                  if (p.injected &&
+                      GetEnvironmentVariableW(
+                          L"URL2SPOUT_TEST_FENCE_DEVICE_LOSS", nullptr, 0))
+                    std::ofstream(profile / "recovered-paint-ack")
+                        << p.revision;
+#endif
                   p.needs_paint_fence = false;
                   p.fence_inflight = false;
                   p.next_snapshot = {};
                 });
+#ifdef URL2SPOUT_VERIFY
+            // The delayed renderer callback now belongs to the old device
+            // revision.
+            if (!p.injected &&
+                GetEnvironmentVariableW(L"URL2SPOUT_TEST_FENCE_DEVICE_LOSS",
+                                        nullptr, 0)) {
+              p.injected = true;
+              p.schedule_recovery();
+            }
+#endif
           });
     });
   }
@@ -473,6 +490,9 @@ struct Page : std::enable_shared_from_this<Page> {
   }
   void schedule_recovery() {
     ++revision;
+    // The old revision's eventual reply cannot clear this flag. Preserve
+    // needs_paint_fence so the recreated device waits for a fresh reply.
+    fence_inflight = false;
     stop_capture();
     gpu.reset();
     recovering = true;
