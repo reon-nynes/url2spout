@@ -60,11 +60,13 @@ public:
               fallback_pending = false, load_failed = false;
   unsigned committed_w = width, committed_h = height;
   bool holding = false;
-  bool retry_scheduled = false;
+  bool retry_scheduled = false, first_document_loaded = false,
+       received_document = false, published_document = false;
   uint64_t frames = 0;
   Graphics graphics;
   PreviewSurface display;
   void start() {
+    first_document_loaded = false;
     CefWindowInfo window;
     window.SetAsWindowless(nullptr);
     window.shared_texture_enabled = !pixel;
@@ -76,10 +78,13 @@ public:
       throw std::runtime_error("Chromium rejected offscreen browser creation");
   }
   void publish() {
-    if (retry_scheduled || stopping || holding || paused || !received)
+    // A restored paused page needs one document frame to register its sender.
+    if (retry_scheduled || stopping || holding || !received ||
+        (paused && (published_document || !received_document)))
       return;
     if (graphics.publish(width, height)) {
       ++frames;
+      published_document |= received_document;
       return;
     }
     retry_scheduled = true;
@@ -169,6 +174,7 @@ public:
     if (load_failed)
       error = "Page returned HTTP " + std::to_string(http);
     apply_style();
+    first_document_loaded = true;
     b->GetHost()->Invalidate(PET_VIEW);
     arm_paint_watchdog();
   }
@@ -222,8 +228,10 @@ public:
         trace_repaint("eligible");
 #endif
       received = true;
-      if (!paused)
-        publish();
+      // Playing sources can show progressive paints. A source paused at startup
+      // must wait for the loaded view invalidated in OnLoadEnd before freezing.
+      received_document = first_document_loaded;
+      publish();
     } catch (const std::exception &e) {
       error = e.what();
       if (!pixel)

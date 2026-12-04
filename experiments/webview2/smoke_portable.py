@@ -8,20 +8,25 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 from threading import Thread
 import time
 
 repo = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(repo / "scripts"))
+from desktop_probe import quit_app
+
 window_api = ctypes.windll.user32
 kernel = ctypes.windll.kernel32
 kernel.OpenProcess.restype = wintypes.HANDLE
 kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
 kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
 
 
-def window_for(executable):
+def app_pid_for(executable):
     found = []
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     def visit(hwnd, _):
@@ -37,7 +42,7 @@ def window_for(executable):
                 buffer = ctypes.create_unicode_buffer(32768)
                 length = wintypes.DWORD(len(buffer))
                 if kernel.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(length)) and Path(buffer.value) == executable:
-                    found.append(hwnd)
+                    found.append(pid.value)
             finally:
                 kernel.CloseHandle(handle)
         return True
@@ -69,11 +74,11 @@ def main():
         subprocess.run([launcher], env=env, cwd=delivery, check=True, timeout=60)
         host, = (local / "url2spout/runtime").glob("*/url2spout.exe")
         deadline = time.monotonic() + 45
-        hwnd = None
-        while not hwnd and time.monotonic() < deadline:
-            hwnd = window_for(host)
+        pid = None
+        while not pid and time.monotonic() < deadline:
+            pid = app_pid_for(host)
             time.sleep(0.1)
-        if not hwnd:
+        if not pid:
             raise RuntimeError("Packaged WebView2 host did not open")
         try:
             subprocess.run([repo / "target/native/Release/receiver.exe", name], check=True, timeout=30)
@@ -83,11 +88,15 @@ def main():
                 raise RuntimeError("Runtime was written beside the portable launcher")
             print("PASS single-file extraction, HTTP URL, relative CSS, transparent moving Spout output")
         finally:
-            window_api.PostMessageW(hwnd, 0x10, 0, 0)
-            deadline = time.monotonic() + 10
-            while window_for(host) and time.monotonic() < deadline:
-                time.sleep(0.1)
-            server.shutdown()
+            handle = kernel.OpenProcess(0x100000, False, pid)
+            try:
+                quit_app(pid)
+                if not handle or kernel.WaitForSingleObject(handle, 15000) != 0:
+                    raise RuntimeError("Packaged WebView2 host did not exit after Quit")
+            finally:
+                if handle:
+                    kernel.CloseHandle(handle)
+                server.shutdown()
 
 
 if __name__ == "__main__":

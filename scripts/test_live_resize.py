@@ -8,6 +8,7 @@ from threading import Thread
 from desktop_probe import (
     capture,
     mouse,
+    quit_app,
     screen_color,
     u,
     wait,
@@ -643,13 +644,14 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         if u.GetAsyncKeyState(1) & 0x8000:
             u.mouse_event(4, 0, 0, 0, 0)
         u.SetCursorPos(saved_cursor.x, saved_cursor.y)
-        if hwnd:
-            u.PostMessageW(hwnd, 0x10, 0, 0)
         try:
+            if hwnd and proc.poll() is None:
+                quit_app(proc.pid)
             proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.terminate()
-            proc.wait(10)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(10)
         if previous_window and u.IsWindow(previous_window):
             u.SetForegroundWindow(previous_window)
 server.shutdown()

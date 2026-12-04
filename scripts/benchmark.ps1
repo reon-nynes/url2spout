@@ -1,6 +1,7 @@
 param([int]$Seconds=60,[string]$Report=(Join-Path (Split-Path $PSScriptRoot) 'target/benchmark.csv'),[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'dist-webview2'))
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
+Add-Type -Path "$root/tests/support/AppWindow.cs"
 $probe=Join-Path $root 'target/native/Release/receiver.exe'
 $app=Join-Path $AppDir 'url2spout.exe'
 $fixture=(Resolve-Path "$root/tests/fixtures/overlay.html").Path
@@ -68,7 +69,10 @@ foreach ($path in 'GpuOverlay','PixelOverlay') {
         }
         $results | Export-Csv $report -NoTypeInformation
     } finally {
-        if (!$p.HasExited){$null=$p.CloseMainWindow();if(!$p.WaitForExit(6000)){$p.Kill()}}
+        if (!$p.HasExited){
+            try { [AppWindow]::Quit($p.Id); if(!$p.WaitForExit(15000)){throw 'Benchmark app did not quit'} }
+            finally { if(!$p.HasExited){$p.Kill()} }
+        }
         Remove-Item Env:URL2SPOUT_PROFILE,Env:URL2SPOUT_FRAME_MODE,Env:URL2SPOUT_BENCHMARK -ErrorAction SilentlyContinue
     }
   }

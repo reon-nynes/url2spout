@@ -67,8 +67,9 @@ try{
                 & $receiver $sender
                 if($LASTEXITCODE){throw 'External Spout pixel check failed'}
             }finally{
-                $null=[AppWindow]::PostMessage($window,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
-                if(!$app.WaitForExit(15000)){throw 'Native desktop did not exit within 15 seconds'}
+                [AppWindow]::Quit($app.Id)
+                $shutdownMs=if($hasCef){60000}else{15000}
+                if(!$app.WaitForExit($shutdownMs)){throw "Native desktop did not exit within $shutdownMs ms"}
                 if($app.ExitCode -ne 0){throw "Native desktop PID $($app.Id) exited with code [$($app.ExitCode)]"}
             }
             $saved=Get-Content -Raw "$profile/sources.json" | ConvertFrom-Json

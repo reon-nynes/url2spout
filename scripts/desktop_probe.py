@@ -3,7 +3,7 @@ from ctypes import wintypes as W
 import time
 
 
-def window_for(pid):
+def window_for(pid, *, tray=False):
     windows = []
 
     @C.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
@@ -12,13 +12,21 @@ def window_for(pid):
         u.GetWindowThreadProcessId(hwnd, C.byref(owner))
         if owner.value == pid:
             title = C.create_unicode_buffer(64)
-            u.GetWindowTextW(hwnd, title, len(title))
-            if title.value == "url2spout":
+            get_name = u.GetClassNameW if tray else u.GetWindowTextW
+            get_name(hwnd, title, len(title))
+            if title.value == ("tray_icon_app" if tray else "url2spout"):
                 windows.append(hwnd)
         return True
 
     u.EnumWindows(visit, 0)
     return windows[0] if windows else None
+
+
+def quit_app(pid):
+    # WM_COMMAND for Quit in this process's pinned muda tray menu.
+    tray = window_for(pid, tray=True)
+    if not tray or not u.PostMessageW(tray, 0x111, 1002, 0):
+        raise RuntimeError(f"Could not send Quit to test process {pid}")
 
 
 u = C.windll.user32

@@ -6,11 +6,53 @@ pub enum Direction {
     Redo,
 }
 
-pub struct Entry {
-    pub before: Source,
-    pub after: Source,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Playback {
+    Stopped,
+    Playing,
+    Paused,
 }
 
+#[derive(Clone)]
+pub struct PlaybackChange {
+    pub id: u64,
+    pub before: Playback,
+    pub after: Playback,
+}
+
+#[derive(Clone)]
+pub struct SavedSource {
+    pub source: Source,
+    pub index: usize,
+    pub playback: Playback,
+    pub draft: Option<Source>,
+    pub previous_selection: Option<u64>,
+}
+
+#[derive(Clone)]
+pub enum Entry {
+    Edit {
+        before: Source,
+        after: Source,
+    },
+    Added(SavedSource),
+    Deleted(SavedSource),
+    Playback {
+        focus: u64,
+        label: String,
+        changes: Vec<PlaybackChange>,
+    },
+}
+
+impl Entry {
+    pub fn target(&self) -> (u64, &str) {
+        match self {
+            Self::Edit { after, .. } => (after.id, &after.label),
+            Self::Added(s) | Self::Deleted(s) => (s.source.id, &s.source.label),
+            Self::Playback { focus, label, .. } => (*focus, label),
+        }
+    }
+}
 #[derive(Default)]
 pub struct History {
     undo: Vec<Entry>,
@@ -21,8 +63,19 @@ impl History {
     pub fn record(&mut self, before: Source, after: Source) {
         assert_eq!(before.id, after.id);
         if before != after {
-            self.undo.push(Entry { before, after });
-            self.redo.clear();
+            self.push(Entry::Edit { before, after });
+        }
+    }
+
+    pub fn push(&mut self, entry: Entry) {
+        self.undo.push(entry);
+        self.redo.clear();
+    }
+
+    pub fn peek_mut(&mut self, dir: Direction) -> Option<&mut Entry> {
+        match dir {
+            Direction::Undo => self.undo.last_mut(),
+            Direction::Redo => self.redo.last_mut(),
         }
     }
 
@@ -41,11 +94,6 @@ impl History {
         if let Some(entry) = from.pop() {
             to.push(entry);
         }
-    }
-
-    pub fn forget(&mut self, id: u64) {
-        self.undo.retain(|entry| entry.before.id != id);
-        self.redo.retain(|entry| entry.before.id != id);
     }
 }
 
@@ -99,10 +147,8 @@ mod tests {
         record_resize(&mut history, 2);
 
         for (dir, id) in [(Undo, 2), (Undo, 1), (Redo, 1), (Redo, 2)] {
-            let entry = history
-                .peek(dir)
-                .map(|entry| (entry.before.id, entry.after.id));
-            assert_eq!(entry, Some((id, id)));
+            let entry = history.peek(dir).map(|entry| entry.target().0);
+            assert_eq!(entry, Some(id));
             history.advance(dir);
         }
         assert!(history.peek(Redo).is_none());
@@ -116,37 +162,12 @@ mod tests {
 
         let unchanged = source(2);
         history.record(unchanged.clone(), unchanged);
-        assert_eq!(history.peek(Redo).map(|entry| entry.after.id), Some(1));
+        assert_eq!(history.peek(Redo).map(|entry| entry.target().0), Some(1));
         assert!(history.peek(Undo).is_none());
 
         record_resize(&mut history, 2);
         assert!(history.peek(Redo).is_none());
-        assert_eq!(history.peek(Undo).map(|entry| entry.before.id), Some(2));
-    }
-
-    #[test]
-    fn forget_prunes_both_stacks_in_order() {
-        let mut history = History::default();
-        for id in [1, 2, 3, 4, 2, 5] {
-            record_resize(&mut history, id);
-        }
-        for _ in 0..3 {
-            history.advance(Undo);
-        }
-        history.forget(2);
-
-        assert_eq!(history.peek(Undo).map(|entry| entry.before.id), Some(3));
-        assert_eq!(history.peek(Redo).map(|entry| entry.after.id), Some(4));
-        history.advance(Redo);
-        assert_eq!(history.peek(Redo).map(|entry| entry.after.id), Some(5));
-        history.advance(Redo);
-        assert!(history.peek(Redo).is_none());
-
-        for id in [5, 4, 3, 1] {
-            assert_eq!(history.peek(Undo).map(|entry| entry.before.id), Some(id));
-            history.advance(Undo);
-        }
-        assert!(history.peek(Undo).is_none());
+        assert_eq!(history.peek(Undo).map(|entry| entry.target().0), Some(2));
     }
 
     #[test]

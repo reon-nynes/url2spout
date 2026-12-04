@@ -15,7 +15,6 @@ pub struct Config {
     pub autostart: bool,
     pub transparent: bool,
     pub energy_saving: bool,
-    pub tray: bool,
     pub dark: bool,
     pub language: crate::language::Language,
 }
@@ -29,7 +28,6 @@ impl Default for Config {
             autostart: false,
             transparent: true,
             energy_saving: false,
-            tray: false,
             dark: true,
             language: Default::default(),
         }

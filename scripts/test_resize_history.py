@@ -2,7 +2,7 @@ import ctypes as C
 from ctypes import wintypes as W
 import json, os, subprocess, sys, tempfile, time
 from pathlib import Path
-from desktop_probe import capture, mouse, u, wait, window_for
+from desktop_probe import capture, mouse, quit_app, u, wait, window_for
 
 repo = Path(__file__).resolve().parents[1]
 
@@ -153,7 +153,7 @@ try:
             (new, css) if edited else (sources[0]["address"], "")
         )
         assert b["canvas"] == (newsize if resized else sources[1]["canvas"])
-    u.PostMessageW(hwnd, 0x10, 0, 0)
+    quit_app(proc.pid)
     proc.wait(timeout=25)
     proc, hwnd, scale = launch()
     a, b = snapshot("restart", 0, "1122cc")
@@ -166,8 +166,9 @@ try:
         "PASS history navigation, persisted values and previews;", newsize, flush=True
     )
 finally:
-    u.PostMessageW(hwnd, 0x10, 0, 0)
-    proc.wait(timeout=25)
+    if proc.poll() is None:
+        quit_app(proc.pid)
+        proc.wait(timeout=25)
     u.SetCursorPos(cursor.x, cursor.y)
 
     if previous_window and u.IsWindow(previous_window):

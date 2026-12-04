@@ -1,6 +1,101 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use url::Url;
+use url::{Host, Url};
+
+const INVALID_ADDRESS: &str = "Enter a web address or a local file path.";
+const UNSUPPORTED_SCHEME: &str =
+    "This address type cannot be opened here. Enter a document address that the embedded browser can display.";
+const INVALID_PATH: &str = "Invalid local path.";
+const MISSING_FILE: &str = "The local file is missing or is a directory.";
+
+fn local_host(host: Host<&str>) -> bool {
+    match host {
+        Host::Domain(name) => {
+            let name = name.trim_end_matches('.');
+            !name.contains('.') || name.ends_with(".localhost") || name.ends_with(".local")
+        }
+        Host::Ipv4(ip) => {
+            ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+        }
+        Host::Ipv6(ip) => {
+            ip.is_loopback()
+                || ip.is_unique_local()
+                || ip.is_unicast_link_local()
+                || ip.is_unspecified()
+        }
+    }
+}
+
+fn valid_blob_path(path: &str) -> bool {
+    let Some((origin, id)) = path.rsplit_once('/') else {
+        return false;
+    };
+    !id.is_empty()
+        && (matches!(origin, "null" | "file://")
+            || Url::parse(origin).is_ok_and(|u| {
+                matches!(u.scheme(), "http" | "https") && u.origin().ascii_serialization() == origin
+            }))
+}
+
+fn parse_address(input: &str) -> Result<Url, &'static str> {
+    let address = input.trim();
+    if address.is_empty() || address.contains(char::is_control) {
+        return Err(INVALID_ADDRESS);
+    }
+    let path = Path::new(address);
+    if !address.starts_with("//")
+        && (path.is_absolute()
+            || ["./", "../", r".\", r"..\"]
+                .iter()
+                .any(|p| address.starts_with(p)))
+    {
+        return Url::from_file_path(std::path::absolute(path).map_err(|_| INVALID_PATH)?)
+            .map_err(|_| INVALID_PATH);
+    }
+
+    let bare = address.strip_prefix("//").unwrap_or(address);
+    let authority = bare.split(['/', '?', '#']).next().unwrap_or("");
+    let port = authority
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok());
+    if !address.starts_with("//") {
+        match Url::parse(address) {
+            Ok(url) => match url.scheme() {
+                "http" | "https" | "file" => return Ok(url),
+                "data" if url.path().contains(',') => return Ok(url),
+                "about" if url.cannot_be_a_base() && !url.path().is_empty() => return Ok(url),
+                "chrome" | "edge" if url.has_host() => return Ok(url),
+                "blob" if valid_blob_path(url.path()) => return Ok(url),
+                "view-source"
+                    if Url::parse(url.path())
+                        .is_ok_and(|inner| matches!(inner.scheme(), "http" | "https")) =>
+                {
+                    return Ok(url)
+                }
+                "data" | "about" | "chrome" | "edge" | "blob" | "view-source" => {
+                    return Err(INVALID_ADDRESS)
+                }
+                "tel" | "sms" | "mailto" | "javascript" | "ftp" | "ws" | "wss" => {
+                    return Err(UNSUPPORTED_SCHEME)
+                }
+                // A hostname followed by a numeric port also parses as a URL with a scheme.
+                _ if port.is_none() || authority.contains('@') => return Err(UNSUPPORTED_SCHEME),
+                _ => {}
+            },
+            Err(url::ParseError::RelativeUrlWithoutBase) => {}
+            Err(_) => return Err(INVALID_ADDRESS),
+        }
+    }
+    if authority.is_empty() || authority.contains('\\') || bare.starts_with(':') {
+        return Err(INVALID_ADDRESS);
+    }
+    let mut url = Url::parse(&format!("https://{bare}")).map_err(|_| INVALID_ADDRESS)?;
+    let host = url.host().ok_or(INVALID_ADDRESS)?;
+    if port == Some(80) || (port != Some(443) && local_host(host)) {
+        url.set_scheme("http").map_err(|_| INVALID_ADDRESS)?;
+    }
+    Ok(url)
+}
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Canvas {
@@ -69,32 +164,30 @@ impl Source {
         s
     }
     pub fn summary(&self) -> String {
-        if let Ok(url) = Url::parse(&self.address) {
-            if let Some(host) = url.host_str() {
-                return host.into();
-            }
+        let Ok(url) = parse_address(&self.address) else {
+            return String::new();
+        };
+        match url.scheme() {
+            "file" => url
+                .to_file_path()
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_default(),
+            "data" => "Data URL".into(),
+            "about" if url.path() == "blank" => "about:blank".into(),
+            "about" => "Browser page".into(),
+            "blob" => "Blob URL".into(),
+            "view-source" => "Page source".into(),
+            _ => url.host_str().unwrap_or_default().into(),
         }
-        Path::new(self.address.split(['?', '#']).next().unwrap_or(""))
-            .file_name()
-            .and_then(|p| p.to_str())
-            .unwrap_or("")
-            .to_string()
     }
     pub fn location(&self) -> Result<String, String> {
-        let address = self.address.trim();
-        if Path::new(address).is_absolute() {
-            let path = Path::new(address);
+        let url = parse_address(&self.address)?;
+        if url.scheme() == "file" {
+            let path = url.to_file_path().map_err(|_| INVALID_PATH)?;
             if !path.is_file() {
-                return Err("The selected local HTML file is missing.".into());
+                return Err(MISSING_FILE.into());
             }
-            return Url::from_file_path(path)
-                .map(String::from)
-                .map_err(|_| "Invalid local path.".into());
-        }
-        let url = Url::parse(address)
-            .map_err(|_| "Enter a complete HTTP or HTTPS URL, or select a local file.")?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err("Use HTTP, HTTPS, or the local HTML file picker.".into());
         }
         Ok(url.to_string())
     }

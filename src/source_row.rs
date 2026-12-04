@@ -11,6 +11,7 @@ pub enum RowAction {
 pub struct RowIcons {
     play: TextureHandle,
     pause: TextureHandle,
+    stop: TextureHandle,
     trash: TextureHandle,
 }
 
@@ -31,10 +32,54 @@ impl RowIcons {
                 "pause",
                 include_bytes!("../assets/coolicons/pause.png"),
             ),
+            stop: load(ctx, "stop", include_bytes!("../assets/coolicons/stop.png")),
             trash: load(
                 ctx,
                 "trash-full",
                 include_bytes!("../assets/coolicons/trash-full.png"),
+            ),
+        }
+    }
+
+    pub fn show_status(&self, ui: &mut Ui, l: Language, active: Option<&Active>) {
+        let (icon, text, color) = self.source_state(ui, l, active);
+        show_badge(ui, icon, text, color);
+    }
+
+    pub fn show_live_count(&self, ui: &mut Ui, l: Language, live: usize) {
+        show_badge(
+            ui,
+            &self.play,
+            &format!("{live} {}", l.t("live", "路正在输出")),
+            appearance::accent(ui.visuals().dark_mode),
+        );
+    }
+
+    fn source_state(
+        &self,
+        ui: &Ui,
+        l: Language,
+        active: Option<&Active>,
+    ) -> (&TextureHandle, &'static str, Color32) {
+        match active {
+            None => (&self.stop, l.t("Stopped", "已停止"), appearance::muted(ui)),
+            Some(a) if a.stats.failed != 0 => (
+                &self.stop,
+                l.t("Error", "错误"),
+                ui.visuals().error_fg_color,
+            ),
+            Some(a) if a.paused => (
+                &self.pause,
+                l.t("Paused", "已暂停"),
+                ui.visuals().warn_fg_color,
+            ),
+            Some(a) if a.stats.frames == 0 => {
+                (&self.play, l.t("Loading", "加载中"), appearance::muted(ui))
+            }
+            Some(_) => (
+                &self.play,
+                l.t("Live", "输出中"),
+                appearance::accent(ui.visuals().dark_mode),
             ),
         }
     }
@@ -76,18 +121,15 @@ impl RowIcons {
         if show_actions {
             bounds.max.x = play_rect.left() - 4.;
         }
-        let (state, color) = source_state(ui, l, active);
+        let (icon, state, color) = self.source_state(ui, l, active);
+        let title = ui.painter().layout_no_wrap(
+            s.label.clone(),
+            egui::FontId::proportional(15.),
+            ui.visuals().strong_text_color(),
+        );
         let mut job = egui::text::LayoutJob::default();
         job.append(
-            &s.label,
-            0.,
-            egui::TextFormat::simple(
-                egui::FontId::proportional(15.),
-                ui.visuals().strong_text_color(),
-            ),
-        );
-        job.append(
-            &format!("\n●  {state}"),
+            state,
             0.,
             egui::TextFormat::simple(egui::FontId::proportional(12.), color),
         );
@@ -96,11 +138,33 @@ impl RowIcons {
             0.,
             egui::TextFormat::simple(egui::FontId::proportional(12.), appearance::muted(ui)),
         );
-        let galley = ui.fonts(|fonts| fonts.layout_job(job));
-        let pos = egui::pos2(bounds.left(), bounds.center().y - galley.size().y / 2.);
-        ui.painter()
-            .with_clip_rect(bounds.intersect(ui.clip_rect()))
-            .galley(pos, galley, ui.visuals().text_color());
+        let details = ui.fonts(|fonts| fonts.layout_job(job));
+        let size = 14.;
+        let height = details.size().y.max(size);
+        let top = bounds.center().y - (title.size().y + height) / 2.;
+        let center_y = top + title.size().y + height / 2.;
+        let painter = ui
+            .painter()
+            .with_clip_rect(bounds.intersect(ui.clip_rect()));
+        painter.galley(
+            egui::pos2(bounds.left(), top),
+            title,
+            ui.visuals().text_color(),
+        );
+        painter.image(
+            icon.id(),
+            Rect::from_center_size(
+                egui::pos2(bounds.left() + size / 2., center_y),
+                Vec2::splat(size),
+            ),
+            Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+            color,
+        );
+        painter.galley(
+            egui::pos2(bounds.left() + size + 3., center_y - details.size().y / 2.),
+            details,
+            ui.visuals().text_color(),
+        );
 
         let (icon, label) = match active {
             None => (&self.play, l.t("Start output", "开始输出")),
@@ -165,27 +229,49 @@ fn paint_button(ui: &Ui, response: &Response, texture: &TextureHandle, accent: C
     );
 }
 
-pub fn source_state(
-    ui: &egui::Ui,
-    l: Language,
-    active: Option<&Active>,
-) -> (&'static str, Color32) {
-    match active {
-        None => (l.t("Stopped", "已停止"), appearance::muted(ui)),
-        Some(a) if a.stats.failed != 0 => (l.t("Error", "错误"), ui.visuals().error_fg_color),
-        Some(a) if a.paused => (l.t("Paused", "已暂停"), ui.visuals().warn_fg_color),
-        Some(a) if a.stats.frames == 0 => (l.t("Loading", "加载中"), appearance::muted(ui)),
-        Some(_) => (
-            l.t("Live", "输出中"),
-            appearance::accent(ui.visuals().dark_mode),
-        ),
-    }
+fn show_badge(ui: &mut Ui, icon: &TextureHandle, text: &str, color: Color32) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.;
+        ui.add(egui::Image::new((icon.id(), Vec2::splat(16.))).tint(color));
+        ui.colored_label(color, text);
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui::{pos2, vec2, Event, PointerButton, RawInput, Shape};
+
+    #[test]
+    fn diagnostics_keep_their_labels_and_colors_with_playback_icons() {
+        let ctx = egui::Context::default();
+        let icons = RowIcons::new(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut active = Active {
+                    paused: false,
+                    stats: Default::default(),
+                };
+                for (frames, failed, icon, text, color) in [
+                    (0, 0, &icons.play, "加载中", appearance::muted(ui)),
+                    (
+                        1,
+                        0,
+                        &icons.play,
+                        "输出中",
+                        appearance::accent(ui.visuals().dark_mode),
+                    ),
+                    (1, 1, &icons.stop, "错误", ui.visuals().error_fg_color),
+                ] {
+                    active.stats.frames = frames;
+                    active.stats.failed = failed;
+                    let (actual, label, tint) =
+                        icons.source_state(ui, Language::Chinese, Some(&active));
+                    assert_eq!((actual.id(), label, tint), (icon.id(), text, color));
+                }
+            });
+        });
+    }
 
     #[test]
     fn icon_only_buttons_change_stroke_on_hover_and_press_in_both_themes() {
@@ -285,13 +371,18 @@ mod tests {
         let away = || vec![Event::PointerMoved(outside)];
         let (_, hidden) = frame(away(), None);
         assert!(!hidden.contains(&icons.trash.id()));
-        for (state, icon) in [
-            (None, &icons.play),
-            (Some(false), &icons.pause),
-            (Some(true), &icons.play),
+        for (state, status, action) in [
+            (None, &icons.stop, &icons.play),
+            (Some(false), &icons.play, &icons.pause),
+            (Some(true), &icons.pause, &icons.play),
         ] {
+            let (_, hidden) = frame(away(), state);
+            assert_eq!(hidden, [icons.stop.id(), status.id()]);
             let (_, shown) = frame(vec![Event::PointerMoved(playback)], state);
-            assert!(shown.contains(&icon.id()) && shown.contains(&icons.trash.id()));
+            assert_eq!(
+                shown,
+                [icons.stop.id(), status.id(), action.id(), icons.trash.id()]
+            );
         }
         for (pos, expected) in [
             (playback, RowAction::Playback(2)),

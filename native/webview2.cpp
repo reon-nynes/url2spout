@@ -67,8 +67,11 @@ struct Page : std::enable_shared_from_this<Page> {
   double scale;
   std::wstring url, js;
   bool stopped = false, paused = false, pending = false, pixel = false,
-       loaded = false;
+       loaded = false, document_started = false;
   bool needs_paint_fence = false, fence_inflight = false;
+  // The composition visual initially contains only the transparent host. Never
+  // let that surface become the permanent image of a source started paused.
+  bool awaiting_initial_paint = false, published_document = false;
   bool snapshot_inflight = false, have_capture = false, recovering = false,
        failed = false;
   Clock::time_point deadline{}, capture_start{}, next_snapshot{}, retry_at{};
@@ -153,11 +156,27 @@ struct Page : std::enable_shared_from_this<Page> {
                 self->needs_paint_fence = self->fence_inflight = false;
                 ++self->revision;
                 self->pending = false;
+                if (self->paused && !self->published_document &&
+                    !self->awaiting_initial_paint) {
+                  self->awaiting_initial_paint = true;
+                  self->stop_capture();
+                }
               }
               return S_OK;
             })
             .Get(),
         &token));
+    // Ordinary sources can publish progressively once their first response
+    // commits, even if a subresource postpones the load event indefinitely.
+    check_hresult(web->add_ContentLoading(
+        Callback<ICoreWebView2ContentLoadingEventHandler>(
+            [weak](ICoreWebView2 *, ICoreWebView2ContentLoadingEventArgs *) -> HRESULT {
+              if (auto self = weak.lock(); self && !self->document_started) {
+                self->document_started = true;
+                self->pending = false;
+              }
+              return S_OK;
+            }).Get(), &token));
     check_hresult(web->add_NavigationCompleted(
         Callback<ICoreWebView2NavigationCompletedEventHandler>(
             [weak](ICoreWebView2 *,
@@ -169,6 +188,8 @@ struct Page : std::enable_shared_from_this<Page> {
                   self->failed = false;
                   self->error.clear();
                   self->loaded = true;
+                  if (!self->published_document)
+                    self->pending = false;
                   self->capture_start = Clock::now();
                   self->web->ExecuteScript(self->js.c_str(), nullptr);
                   ComPtr<ICoreWebView2NavigationCompletedEventArgs2> a;
@@ -217,7 +238,7 @@ struct Page : std::enable_shared_from_this<Page> {
     deadline = {};
   }
   void start_capture() {
-    if (holding)
+    if (holding || awaiting_initial_paint)
       return;
     have_capture = false;
     capture_start = Clock::now();
@@ -305,10 +326,12 @@ struct Page : std::enable_shared_from_this<Page> {
   }
   void publish() {
     auto now = Clock::now();
-    if (holding || paused || !pending || now < deadline)
+    if (!document_started || holding || awaiting_initial_paint || (paused && published_document) ||
+        !pending || now < deadline)
       return;
     if (gpu->publish(w, h)) {
       ++frames;
+      published_document |= loaded;
       pending = false;
       const auto period = std::chrono::nanoseconds(1000000000 / fps);
       deadline = now - deadline >= period ? now + period : deadline + period;
@@ -364,7 +387,7 @@ struct Page : std::enable_shared_from_this<Page> {
       next_snapshot = Clock::now() + 250ms;
     }
   }
-  void wait_for_resize_paint() {
+  void wait_for_paint() {
     fence_inflight = true;
     // Use an isolated world so the page cannot replace the frame scheduler or
     // Promise constructor. The script installs no listeners or DOM/CSS changes.
@@ -388,7 +411,8 @@ struct Page : std::enable_shared_from_this<Page> {
             // opportunity.
             const wchar_t *done = L"resolve(true)";
 #ifdef URL2SPOUT_VERIFY
-            if (GetEnvironmentVariableW(L"URL2SPOUT_TEST_FENCE_DELAY", nullptr,
+            if (!p.awaiting_initial_paint &&
+                GetEnvironmentVariableW(L"URL2SPOUT_TEST_FENCE_DELAY", nullptr,
                                         0))
               done = L"setTimeout(()=>resolve(true),650)";
 #endif
@@ -416,11 +440,17 @@ struct Page : std::enable_shared_from_this<Page> {
                   p.needs_paint_fence = false;
                   p.fence_inflight = false;
                   p.next_snapshot = {};
+                  if (p.awaiting_initial_paint) {
+                    // Creating a fresh pool here also excludes queued captures
+                    // from before the first document was painted.
+                    p.awaiting_initial_paint = false;
+                    p.start_capture();
+                  }
                 });
 #ifdef URL2SPOUT_VERIFY
             // The delayed renderer callback now belongs to the old device
             // revision.
-            if (!p.injected &&
+            if (!p.awaiting_initial_paint && !p.injected &&
                 GetEnvironmentVariableW(L"URL2SPOUT_TEST_FENCE_DEVICE_LOSS",
                                         nullptr, 0)) {
               p.injected = true;
@@ -553,13 +583,18 @@ struct Page : std::enable_shared_from_this<Page> {
         return;
       }
     }
+    if (awaiting_initial_paint) {
+      if (!fence_inflight && now >= next_snapshot)
+        wait_for_paint();
+      return;
+    }
     if (!pixel && !have_capture && now - capture_start > 3s)
       fallback();
     if (pixel && !snapshot_inflight && now >= next_snapshot) {
       next_snapshot = now + std::chrono::nanoseconds(1000000000 / fps);
       if (needs_paint_fence) {
         if (!fence_inflight)
-          wait_for_resize_paint();
+          wait_for_paint();
       } else
         snapshot();
     }
@@ -723,7 +758,20 @@ void close_page(uint64_t id) {
 void pause_page(uint64_t id, int pause) {
   with_page(id, [=](Page &p) {
     p.paused = pause != 0;
+    if (p.paused && !p.published_document && !p.awaiting_initial_paint) {
+      ++p.revision;
+      p.fence_inflight = false;
+      p.awaiting_initial_paint = true;
+      p.stop_capture();
+    }
     if (!p.paused) {
+      if (p.awaiting_initial_paint) {
+        ++p.revision;
+        p.fence_inflight = false;
+        p.awaiting_initial_paint = false;
+        if (p.controller && !p.recovering)
+          p.start_capture();
+      }
       p.deadline = {};
       p.publish();
     }

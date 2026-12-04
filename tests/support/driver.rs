@@ -183,9 +183,40 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         })?;
     }
     if kind == "Lifecycle" {
+        let mut restored = a.clone();
+        restored.id = 99;
+        restored.name.push_str("-paused");
+        runtime.start(&restored, true)?;
+        runtime.set_paused(99, true);
+        wait_for_start("restored paused source publishes its first image", || {
+            api.snapshot(99).frames > 0
+        })?;
+        let held = api.snapshot(99).frames;
+        thread::sleep(Duration::from_millis(350));
+        if api.snapshot(99).frames != held || api.snapshot(99).name() != restored.name {
+            return Err("Restored paused sender was missing or continued publishing".into());
+        }
+        // The overlay has a solid red patch in the upper-left corner. A blank
+        // browser startup paint would register the name but be useless to OBS.
+        let thumbnail = api.thumbnail(99, 640, 360);
+        if !thumbnail
+            .as_deref()
+            .is_some_and(|image| image.starts_with(&[255, 0, 0, 255]))
+        {
+            return Err(format!(
+                "Restored paused source froze before its page appeared: {:?}",
+                thumbnail.as_ref().and_then(|v| v.get(..4))
+            ));
+        }
+        runtime.stop(99);
         let mut b = Source::new(
             2,
-            &format!("{}/navigation", std::env::var("URL2SPOUT_ORIGIN").unwrap()),
+            &format!(
+                "{}/navigation",
+                std::env::var("URL2SPOUT_ORIGIN")
+                    .unwrap()
+                    .trim_start_matches("http://")
+            ),
             Canvas::default(),
         );
         b.name = a.name.clone();

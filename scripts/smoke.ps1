@@ -13,6 +13,8 @@ $env:URL2SPOUT_TEST_FILE=(Resolve-Path (Join-Path $root 'tests/fixtures/overlay.
 $env:URL2SPOUT_TEST_NAME=$name
 $env:URL2SPOUT_FRAME_MODE=if($Case -in 'LiveResize','Lifecycle'){$FrameMode}else{$Case}
 $isCef=Test-Path (Join-Path $AppDir 'libcef.dll')
+# CEF flushes its profile after releasing the last sender.
+$shutdownMs=if($isCef){60000}else{15000}
 if($isCef -and $Case -eq 'DeviceRecovery'){throw 'DeviceRecovery exercises the WebView2 device-removal handler.'}
 if($Case -eq 'LiveResize'){$env:URL2SPOUT_TEST_FILE=(Resolve-Path (Join-Path $root 'tests/fixtures/responsive.html')).Path}
 if($Case -eq 'AdjacentSnapshot'){
@@ -77,7 +79,7 @@ function Run-Checks([string]$mode) {
         Write-Output "$mode | $status"
     } finally {
         [IO.File]::WriteAllText("$testProfile/quit","")
-        if (!$p.WaitForExit(15000)) { $p.Kill();Write-Warning 'Stopped test host after shutdown timeout' }
+        if (!$p.WaitForExit($shutdownMs)) { $p.Kill();Write-Warning 'Stopped test host after shutdown timeout' }
     }
     if ($p.ExitCode -ne 0){throw "App exited $($p.ExitCode)"}
 }

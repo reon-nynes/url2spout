@@ -1,13 +1,14 @@
+mod lifecycle;
 use crate::native::PreviewPlacement;
 use crate::{
     appearance,
     config::Config,
-    history::{merge_replayed, Direction, History},
+    history::{merge_replayed, Direction, Entry, History, Playback},
     language::Language,
     native::Api,
     runtime::Runtime,
     source::{Canvas, Source},
-    source_row::{source_state, RowAction, RowIcons},
+    source_row::{RowAction, RowIcons},
     transform,
     tray::Tray,
 };
@@ -194,9 +195,7 @@ impl App {
             next_preview: Instant::now(),
             next_stats: Instant::now(),
         };
-        if app.config.tray {
-            app.init_tray(ctx);
-        }
+        app.init_tray(ctx);
         if app.config.autostart {
             for s in &app.config.sources {
                 if app.config.last_running.contains(&s.id) {
@@ -213,10 +212,7 @@ impl App {
         if self.tray.is_none() {
             match Tray::new(ctx, self.hwnd, self.config.language) {
                 Ok(t) => self.tray = Some(t),
-                Err(e) => {
-                    self.config.tray = false;
-                    self.notice = e;
-                }
+                Err(e) => self.notice = e,
             }
         }
     }
@@ -291,20 +287,12 @@ impl App {
         self.delete_target = None;
     }
     fn toggle(&mut self, id: u64) {
-        if self.selected == Some(id) {
-            self.cancel_resize();
-        }
-        if self.runtime.active.contains_key(&id) {
-            self.runtime.stop(id);
-        } else if let Some(s) = self.config.sources.iter().find(|s| s.id == id) {
-            if let Err(e) = self.runtime.start(s, self.config.transparent) {
-                self.notice = e;
-            }
-        }
-        if self.selected == Some(id) {
-            self.last_preview = None;
-            self.preview = None;
-        }
+        let state = if self.playback(id) == Playback::Stopped {
+            Playback::Playing
+        } else {
+            Playback::Stopped
+        };
+        self.change_playback(id, state);
     }
     fn apply(&mut self) {
         self.cancel_resize();
@@ -383,19 +371,23 @@ impl App {
     }
     fn replay(&mut self, dir: Direction) -> Result<(), String> {
         self.cancel_resize();
-        let entry = self.history.peek(dir).ok_or("No history entry.")?;
-        let next = match dir {
-            Direction::Undo => &entry.before,
-            Direction::Redo => &entry.after,
-        }
-        .clone();
-        let id = next.id;
-        if let Err(error) = self.commit_source(next, false) {
+        let entry = self.history.peek(dir).cloned().ok_or("No history entry.")?;
+        let result = match &entry {
+            Entry::Edit { before, after } => {
+                let next = match dir {
+                    Direction::Undo => before,
+                    Direction::Redo => after,
+                };
+                self.commit_source(next.clone(), false)
+                    .map(|()| self.select(Some(next.id)))
+            }
+            _ => self.replay_lifecycle(&entry, dir),
+        };
+        if let Err(error) = result {
             self.notice.clone_from(&error);
             return Err(error);
         }
         self.history.advance(dir);
-        self.select(Some(id));
         Ok(())
     }
     fn history_modal(&self, ctx: &egui::Context) -> bool {
@@ -432,11 +424,12 @@ impl App {
                         ] {
                             let entry = self.history.peek(dir);
                             let label = entry.map(|e| {
+                                let (id, fallback) = e.target();
                                 self.config
                                     .sources
                                     .iter()
-                                    .find(|s| s.id == e.before.id)
-                                    .map_or(e.before.label.as_str(), |s| s.label.as_str())
+                                    .find(|s| s.id == id)
+                                    .map_or(fallback, |s| s.label.as_str())
                             });
                             let hint = label.map_or_else(
                                 || format!("{action} ({chord})"),
@@ -463,7 +456,7 @@ impl App {
                             )
                             .clicked()
                         {
-                            self.runtime.pause_all();
+                            self.toggle_all_paused();
                         }
                     });
                 });
@@ -511,7 +504,14 @@ impl App {
                     Some(RowAction::Select(id)) => self.select(Some(id)),
                     Some(RowAction::Playback(id)) => {
                         if let Some(active) = self.runtime.active.get(&id) {
-                            self.runtime.set_paused(id, !active.paused);
+                            self.change_playback(
+                                id,
+                                if active.paused {
+                                    Playback::Playing
+                                } else {
+                                    Playback::Paused
+                                },
+                            );
                         } else {
                             self.toggle(id);
                         }
@@ -562,9 +562,9 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button(l.t("Actions", "操作"), |ui| {
                     if ui.button(l.t("Duplicate", "复制来源")).clicked() {
-                        let copy = self.config.duplicate(id);
-                        self.select(copy);
-                        self.save();
+                        if let Some(copy) = self.config.duplicate(id) {
+                            self.record_insertion(copy);
+                        }
                         ui.close_menu();
                     }
                     if ui.button(l.t("Delete…", "删除…")).clicked() {
@@ -705,9 +705,9 @@ impl App {
                     .transform
                     .pending_size()
                     .unwrap_or([s.canvas.width, s.canvas.height]);
-                let (state, color) = source_state(ui, l, self.runtime.active.get(&s.id));
                 ui.horizontal(|ui| {
-                    ui.colored_label(color, format!("●  {state}"));
+                    self.row_icons
+                        .show_status(ui, l, self.runtime.active.get(&s.id));
                     ui.colored_label(
                         appearance::muted(ui),
                         format!("{} × {}   ·   {} fps", width, height, s.canvas.fps),
@@ -913,26 +913,31 @@ impl App {
                         l.t("Web address or local HTML", "网址或本地 HTML 文件"),
                         &mut self.new_address,
                     );
-                    if ui
-                        .button(l.t("Choose HTML file…", "选择 HTML 文件…"))
-                        .clicked()
-                    {
-                        if let Some(p) = html_file(l) {
-                            self.new_address = p;
-                        }
-                    }
-                    if ui.button(l.t("Add source", "添加来源")).clicked() {
-                        let trial = Source::new(0, &self.new_address, self.config.defaults);
-                        match trial.validate() {
-                            Ok(()) => {
-                                let id = self.config.add(&self.new_address, self.config.defaults);
-                                self.select(Some(id));
-                                self.adding = false;
-                                self.save();
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(l.t("Choose HTML file…", "选择 HTML 文件…"))
+                            .clicked()
+                        {
+                            if let Some(p) = html_file(l) {
+                                self.new_address = p;
                             }
-                            Err(e) => self.notice = e,
                         }
-                    }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(l.t("Add source", "添加来源")).clicked() {
+                                let trial = Source::new(0, &self.new_address, self.config.defaults);
+                                match trial.validate() {
+                                    Ok(()) => {
+                                        let id = self
+                                            .config
+                                            .add(&self.new_address, self.config.defaults);
+                                        self.record_insertion(id);
+                                        self.adding = false;
+                                    }
+                                    Err(e) => self.notice = e,
+                                }
+                            }
+                        });
+                    });
                 });
             self.adding &= open;
         }
@@ -955,18 +960,7 @@ impl App {
                         }
                         if ui.button(l.t("Delete source", "删除来源")).clicked() {
                             self.delete_target = None;
-                            if self.selected == Some(id) {
-                                self.cancel_resize();
-                            }
-                            self.runtime.stop(id);
-                            self.config.sources.retain(|s| s.id != id);
-                            self.drafts.remove(&id);
-                            self.history.forget(id);
-                            self.config.last_running.retain(|running| *running != id);
-                            if self.selected == Some(id) {
-                                self.select(self.config.sources.first().map(|s| s.id));
-                            }
-                            self.save();
+                            self.delete_source(id);
                         }
                     });
                 });
@@ -1011,10 +1005,10 @@ impl App {
                         &mut self.config.energy_saving,
                         l.t("Disable preview to save resources", "关闭预览以节省资源"),
                     );
-                    ui.checkbox(
-                        &mut self.config.tray,
-                        l.t("Close window to system tray", "关闭窗口时最小化到托盘"),
-                    );
+                    ui.label(l.t(
+                        "Closing the window keeps outputs running in the system tray.",
+                        "关闭窗口后，应用会继续在系统托盘中输出。",
+                    ));
 
                     ui.separator();
                     ui.strong(l.t("New-source defaults", "新来源默认值"));
@@ -1030,9 +1024,8 @@ impl App {
                             "Cache clearing timed out.".into()
                         };
                     }
-                    if ui.button(l.t("Quit application", "退出应用")).clicked() {
-                        self.quitting = true;
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    if ui.button(l.t("Quit application", "彻底退出")).clicked() {
+                        self.quit(ctx);
                     }
                 });
             self.settings = open;
@@ -1049,9 +1042,6 @@ impl App {
                         }
                     }
                 }
-                if self.config.tray {
-                    self.init_tray(ctx);
-                }
                 if self.config.energy_saving {
                     self.preview = None;
                     self.last_preview = None;
@@ -1059,6 +1049,11 @@ impl App {
                 self.save();
             }
         }
+    }
+
+    fn quit(&mut self, ctx: &egui::Context) {
+        self.quitting = true;
+        ctx.send_viewport_cmd(ViewportCommand::Close);
     }
 }
 impl eframe::App for App {
@@ -1071,18 +1066,18 @@ impl eframe::App for App {
                 self.quitting = true;
             }
         }
-        if ctx.input(|i| i.viewport().close_requested())
-            && self.config.tray
-            && !self.quitting
-            && self.tray.is_some()
-        {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            self.cancel_resize();
-            self.hidden = true;
-            self.transform = transform::Transform::default();
-            self.preview = None;
-            self.last_preview = None;
+            self.init_tray(ctx);
+            // Keep the window accessible if Windows could not register the icon.
+            if self.tray.is_some() {
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                self.cancel_resize();
+                self.hidden = true;
+                self.transform = transform::Transform::default();
+                self.preview = None;
+                self.last_preview = None;
+            }
         }
         if ctx.input(|i| {
             !i.focused || i.viewport().minimized.unwrap_or(false) || i.viewport().close_requested()
@@ -1140,10 +1135,7 @@ impl eframe::App for App {
                     .values()
                     .filter(|a| !a.paused && a.stats.failed == 0 && a.stats.frames > 0)
                     .count();
-                ui.colored_label(
-                    appearance::accent(self.config.dark),
-                    format!("●  {live} {}", l.t("live", "路正在输出")),
-                );
+                self.row_icons.show_live_count(ui, l, live);
                 ui.separator();
                 ui.colored_label(appearance::muted(ui), "Spout2");
                 if let Some(active) = self.selected.and_then(|id| self.runtime.active.get(&id)) {
@@ -1164,6 +1156,15 @@ impl eframe::App for App {
                         self.notice.clear();
                     }
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button(l.t("Quit application", "彻底退出"))
+                        .on_hover_text(l.t("Stop all outputs and quit", "停止全部输出并退出"))
+                        .clicked()
+                    {
+                        self.quit(ctx);
+                    }
+                });
             });
         });
         self.list(ctx);
@@ -1304,6 +1305,86 @@ mod history_tests {
         EVENTS.with_borrow_mut(Vec::clear);
         app.select(Some(1));
         (app, dir)
+    }
+
+    #[test]
+    fn lifecycle_history_restores_deleted_paused_source_and_prior_edits() {
+        let (mut app, _temp) = fixture();
+        let id = app.config.add("https://new.example", app.config.defaults);
+        app.record_insertion(id);
+        app.change_playback(id, Playback::Playing);
+        app.drafts.get_mut(&id).unwrap().label = "overlay".into();
+        app.apply();
+        app.change_playback(id, Playback::Paused);
+        app.toggle(id); // Stop while paused.
+        app.replay(Undo).unwrap();
+        assert_eq!(app.playback(id), Playback::Paused);
+        app.drafts.get_mut(&id).unwrap().css = "unapplied".into();
+        app.delete_source(id);
+        assert!(!app.runtime.active.contains_key(&id));
+        assert_eq!(app.config.sources.len(), 2);
+        app.replay(Undo).unwrap();
+        assert_eq!(app.selected, Some(id));
+        assert_eq!(app.config.sources[2].label, "overlay");
+        assert_eq!(app.drafts[&id].css, "unapplied");
+        assert_eq!(app.playback(id), Playback::Paused);
+        app.replay(Undo).unwrap();
+        assert_eq!(app.playback(id), Playback::Playing);
+        app.replay(Undo).unwrap();
+        assert_eq!(app.config.sources[2].label, "new.example");
+        app.replay(Undo).unwrap();
+        assert_eq!(app.playback(id), Playback::Stopped);
+        app.replay(Undo).unwrap();
+        assert_eq!(app.selected, Some(1));
+        assert_eq!(app.config.sources.len(), 2);
+        for _ in 0..5 {
+            app.replay(Redo).unwrap();
+        }
+        assert!(app.config.sources.iter().all(|s| s.id != id));
+        assert!(app.history.peek(Redo).is_none());
+    }
+
+    #[test]
+    fn replay_group_resume_keeps_unaffected_sources_running() {
+        let (mut app, _temp) = fixture();
+        app.change_playback(1, Playback::Playing);
+        app.change_playback(2, Playback::Playing);
+        app.toggle_all_paused();
+        app.replay(Undo).unwrap();
+        assert_eq!(
+            (app.playback(1), app.playback(2)),
+            (Playback::Playing, Playback::Playing)
+        );
+        app.replay(Redo).unwrap();
+        app.change_playback(1, Playback::Playing);
+        app.select(Some(1));
+        app.toggle_all_paused();
+        app.replay(Undo).unwrap();
+        assert_eq!(app.selected, Some(2));
+        assert_eq!(
+            (app.playback(1), app.playback(2)),
+            (Playback::Playing, Playback::Paused)
+        );
+        app.replay(Redo).unwrap();
+        assert_eq!(app.playback(2), Playback::Playing);
+    }
+
+    #[test]
+    fn undo_delete_retries_if_a_running_local_file_is_missing() {
+        let (mut app, dir) = fixture();
+        let file = dir.path().join("overlay.html");
+        std::fs::write(&file, "hello").unwrap();
+        app.config.sources[0].address = file.to_string_lossy().into_owned();
+        app.change_playback(1, Playback::Playing);
+        app.delete_source(1);
+        std::fs::remove_file(&file).unwrap();
+        assert!(app.replay(Undo).is_err());
+        assert_eq!(app.selected, Some(2));
+        assert_eq!(app.config.sources.len(), 1);
+        std::fs::write(&file, "again").unwrap();
+        app.replay(Undo).unwrap();
+        assert_eq!(app.config.sources[0].id, 1);
+        assert_eq!(app.playback(1), Playback::Playing);
     }
 
     #[test]
