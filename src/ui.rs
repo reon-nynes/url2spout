@@ -924,7 +924,9 @@ impl App {
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button(l.t("Add source", "添加来源")).clicked() {
-                                let trial = Source::new(0, &self.new_address, self.config.defaults);
+                                let trial = self
+                                    .config
+                                    .source_candidate(&self.new_address, self.config.defaults);
                                 match trial.validate() {
                                     Ok(()) => {
                                         let id = self
@@ -1374,8 +1376,11 @@ mod history_tests {
         let (mut app, dir) = fixture();
         let file = dir.path().join("overlay.html");
         std::fs::write(&file, "hello").unwrap();
-        app.config.sources[0].address = file.to_string_lossy().into_owned();
+        app.config.set_project_base(dir.path());
+        app.config.sources[0].address = "./overlay.html".into();
+        let source_key = app.config.sources[0].key.clone();
         app.change_playback(1, Playback::Playing);
+        assert_eq!(app.playback(1), Playback::Playing);
         app.delete_source(1);
         std::fs::remove_file(&file).unwrap();
         assert!(app.replay(Undo).is_err());
@@ -1384,6 +1389,7 @@ mod history_tests {
         std::fs::write(&file, "again").unwrap();
         app.replay(Undo).unwrap();
         assert_eq!(app.config.sources[0].id, 1);
+        assert_eq!(app.config.sources[0].key, source_key);
         assert_eq!(app.playback(1), Playback::Playing);
     }
 

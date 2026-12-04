@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use url::{Host, Url};
 
 const INVALID_ADDRESS: &str = "Enter a web address or a local file path.";
@@ -37,10 +37,20 @@ fn valid_blob_path(path: &str) -> bool {
             }))
 }
 
-fn parse_address(input: &str) -> Result<Url, &'static str> {
+fn parse_address(input: &str, base_dir: Option<&Path>) -> Result<Url, &'static str> {
     let address = input.trim();
     if address.is_empty() || address.contains(char::is_control) {
         return Err(INVALID_ADDRESS);
+    }
+    if let Some((base, reference)) = base_dir.zip(
+        address
+            .strip_prefix("file:")
+            .filter(|value| value.starts_with("./") || value.starts_with("../")),
+    ) {
+        return Url::from_directory_path(base)
+            .map_err(|_| INVALID_PATH)?
+            .join(reference)
+            .map_err(|_| INVALID_PATH);
     }
     let path = Path::new(address);
     if !address.starts_with("//")
@@ -49,8 +59,12 @@ fn parse_address(input: &str) -> Result<Url, &'static str> {
                 .iter()
                 .any(|p| address.starts_with(p)))
     {
-        return Url::from_file_path(std::path::absolute(path).map_err(|_| INVALID_PATH)?)
-            .map_err(|_| INVALID_PATH);
+        let absolute = match base_dir {
+            Some(base) if !path.is_absolute() => base.join(path),
+            _ => std::path::absolute(path).map_err(|_| INVALID_PATH)?,
+        };
+        let url = Url::from_file_path(absolute).map_err(|_| INVALID_PATH)?;
+        return Url::parse(url.as_str()).map_err(|_| INVALID_PATH);
     }
 
     let bare = address.strip_prefix("//").unwrap_or(address);
@@ -132,21 +146,40 @@ impl Canvas {
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Source {
     pub id: u64,
+    #[serde(default)]
+    pub key: String,
     pub address: String,
     pub label: String,
     pub name: String,
     pub css: String,
     pub canvas: Canvas,
+    #[serde(skip)]
+    pub(crate) base_dir: Option<PathBuf>,
 }
 impl Source {
     pub fn new(id: u64, address: &str, canvas: Canvas) -> Self {
+        Self::with_base(id, address, canvas, None)
+    }
+
+    pub fn new_in(id: u64, address: &str, canvas: Canvas, base_dir: &Path) -> Self {
+        Self::with_base(id, address, canvas, Some(base_dir))
+    }
+
+    pub(crate) fn with_base(
+        id: u64,
+        address: &str,
+        canvas: Canvas,
+        base_dir: Option<&Path>,
+    ) -> Self {
         let mut s = Self {
             id,
+            key: uuid::Uuid::new_v4().to_string(),
             address: address.into(),
             label: String::new(),
             name: String::new(),
             css: String::new(),
             canvas,
+            base_dir: base_dir.map(Path::to_path_buf),
         };
         s.label = s.summary();
         if s.label.is_empty() {
@@ -164,7 +197,7 @@ impl Source {
         s
     }
     pub fn summary(&self) -> String {
-        let Ok(url) = parse_address(&self.address) else {
+        let Ok(url) = self.resolved_url() else {
             return String::new();
         };
         match url.scheme() {
@@ -182,18 +215,34 @@ impl Source {
         }
     }
     pub fn location(&self) -> Result<String, String> {
-        let url = parse_address(&self.address)?;
-        if url.scheme() == "file" {
-            let path = url.to_file_path().map_err(|_| INVALID_PATH)?;
-            if !path.is_file() {
-                return Err(MISSING_FILE.into());
-            }
+        let url = self.resolved_url()?;
+        if Self::local_path(&url)?.is_some_and(|path| !path.is_file()) {
+            return Err(MISSING_FILE.into());
         }
         Ok(url.to_string())
     }
+    pub(crate) fn resolved_url(&self) -> Result<Url, String> {
+        self.resolve_in(self.base_dir.as_deref())
+    }
+    pub(crate) fn resolve_in(&self, base_dir: Option<&Path>) -> Result<Url, String> {
+        Ok(parse_address(&self.address, base_dir)?)
+    }
+    pub(crate) fn local_path(url: &Url) -> Result<Option<PathBuf>, String> {
+        if url.scheme() == "file" {
+            return url
+                .to_file_path()
+                .map(Some)
+                .map_err(|_| INVALID_PATH.into());
+        }
+        Ok(None)
+    }
     pub fn validate(&self) -> Result<(), String> {
-        self.canvas.viewport()?;
+        self.validate_properties()?;
         self.location()?;
+        Ok(())
+    }
+    pub(crate) fn validate_properties(&self) -> Result<(), String> {
+        self.canvas.viewport()?;
         if self.name.trim().is_empty()
             || self.name.len() > 200
             || !self

@@ -6,6 +6,7 @@ mod driver;
 pub mod history;
 pub mod language;
 mod native;
+pub mod project;
 mod runtime;
 pub mod source;
 mod source_row;
