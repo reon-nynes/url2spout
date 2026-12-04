@@ -5,19 +5,18 @@
 #include <optional>
 #include <utility>
 
-// Only viewport offers are replaceable. Begin and End run synchronously on
-// the browser thread. An already posted callback becomes a no-op after clear.
-class ViewportOffers {
-  using Size = std::pair<unsigned, unsigned>;
+// Keep only the newest unsent value for a source. Removing it turns an
+// already posted callback into a no-op unless a newer value is available.
+template <class Value> class LatestOffers {
   std::mutex mutex;
-  std::map<uint64_t, Size> pending;
+  std::map<uint64_t, Value> pending;
 
 public:
-  bool put(uint64_t id, unsigned w, unsigned h) {
+  bool put(uint64_t id, Value value) {
     std::lock_guard guard(mutex);
-    return pending.insert_or_assign(id, Size{w, h}).second;
+    return pending.insert_or_assign(id, std::move(value)).second;
   }
-  std::optional<Size> take(uint64_t id) {
+  std::optional<Value> take(uint64_t id) {
     std::lock_guard guard(mutex);
     auto entry = pending.extract(id);
     if (entry.empty())
@@ -25,3 +24,5 @@ public:
     return entry.mapped();
   }
 };
+
+using ViewportOffers = LatestOffers<std::pair<unsigned, unsigned>>;

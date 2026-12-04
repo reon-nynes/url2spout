@@ -208,9 +208,11 @@ int main(int argc, char **argv) {
       if (ok && !updated && w == receiver.GetSenderWidth() &&
           h == receiver.GetSenderHeight()) {
         auto *pixel = &image[4 * (w * (h / 2) + w / 2)];
+        LARGE_INTEGER sample_time;
+        QueryPerformanceCounter(&sample_time);
         log << w << ',' << h << ',' << receiver.GetSenderFrame() << ','
             << int(pixel[0]) << ',' << int(pixel[1]) << ',' << int(pixel[2])
-            << std::endl;
+            << ',' << sample_time.QuadPart << std::endl;
         connected = true;
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(35));

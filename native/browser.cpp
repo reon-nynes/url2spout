@@ -373,7 +373,7 @@ void begin_resize(uint64_t id) {
   });
 }
 void offer_viewport(uint64_t id, unsigned w, unsigned h) {
-  if (!offers.put(id, w, h))
+  if (!offers.put(id, {w, h}))
     return;
   if (!CefPostTask(TID_UI, new Action([id] {
                      auto size = offers.take(id);
@@ -439,8 +439,9 @@ extern const Api browser_api = {
     begin_resize,
     offer_viewport,
     end_resize,
-    [](uint64_t, intptr_t, PreviewRect, PreviewRect) {return 0; },
-    [](uint64_t) {}};
+    [](uint64_t, intptr_t, Api::Placement) { return 0; },
+    [](uint64_t) {},
+    [](uint64_t, Api::Placement) { return 0; }};
 void close_all_browsers() {
   on_ui([] {
     for (auto &item : pages)

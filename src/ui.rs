@@ -1,3 +1,4 @@
+use crate::native::PreviewPlacement;
 use crate::{
     appearance,
     config::Config,
@@ -120,7 +121,7 @@ struct App {
     resize_owner: Option<u64>,
     transform: transform::Transform,
     preview: Option<egui::TextureHandle>,
-    placed: Option<(u64, crate::native::PreviewRect, crate::native::PreviewRect)>,
+    placed: Option<(u64, PreviewPlacement)>,
     last_preview: Option<(u64, u64)>,
     next_preview: Instant,
     next_stats: Instant,
@@ -330,7 +331,7 @@ impl App {
         if !ending {
             // A rename reopens the native page under the same source ID.
             if current.name.trim() != next.name.trim()
-                && self.placed.is_some_and(|(id, _, _)| id == next.id)
+                && self.placed.is_some_and(|(id, _)| id == next.id)
             {
                 (self.runtime.api.detach_preview)(next.id);
                 self.placed = None;
@@ -764,24 +765,28 @@ impl App {
                     && !ctx.memory(|m| m.any_popup_open())
                 {
                     let px = ctx.pixels_per_point();
-                    let key = (
-                        s.id,
+                    let placement = PreviewPlacement::new(
                         physical_rect(rect, px),
                         physical_rect(area.intersect(ui.clip_rect()), px),
+                        px,
                     );
-                    if self.placed != Some(key) {
-                        if let Some((old, _, _)) = self.placed.take() {
-                            if old != s.id {
+                    if self.placed != Some((s.id, placement)) {
+                        let accepted = if self.placed.is_some_and(|(id, _)| id == s.id) {
+                            (self.runtime.api.move_preview)(s.id, placement) != 0
+                        } else {
+                            if let Some((old, _)) = self.placed.take() {
                                 (self.runtime.api.detach_preview)(old);
                             }
+                            (self.runtime.api.place_preview)(s.id, self.hwnd, placement) != 0
+                        };
+                        if !accepted && self.placed.is_some() {
+                            (self.runtime.api.detach_preview)(s.id);
                         }
-                        if (self.runtime.api.place_preview)(s.id, self.hwnd, key.1, key.2) != 0 {
-                            self.placed = Some(key);
-                        }
+                        self.placed = accepted.then_some((s.id, placement));
                     }
                     self.placed.is_some()
                 } else {
-                    if let Some((id, _, _)) = self.placed.take() {
+                    if let Some((id, _)) = self.placed.take() {
                         (self.runtime.api.detach_preview)(id);
                     }
                     false
@@ -1058,12 +1063,8 @@ impl eframe::App for App {
         }) {
             self.cancel_resize();
         }
-        if self.hidden
-            || self
-                .placed
-                .is_some_and(|(id, _, _)| Some(id) != self.selected)
-        {
-            if let Some((id, _, _)) = self.placed.take() {
+        if self.hidden || self.placed.is_some_and(|(id, _)| Some(id) != self.selected) {
+            if let Some((id, _)) = self.placed.take() {
                 (self.runtime.api.detach_preview)(id);
             }
         }
@@ -1075,7 +1076,7 @@ impl eframe::App for App {
         } else {
             egui::Theme::Light
         });
-        if Instant::now() >= self.next_stats {
+        if self.resize_owner.is_none() && Instant::now() >= self.next_stats {
             self.runtime.refresh();
             if let Some(file) = &mut self.metrics {
                 use std::io::Write;
@@ -1088,7 +1089,7 @@ impl eframe::App for App {
                         active.stats.frames,
                         active.stats.path,
                         self.preview_reads,
-                        u8::from(self.placed.is_some_and(|(source, _, _)| source == id))
+                        u8::from(self.placed.is_some_and(|(source, _)| source == id))
                     );
                 }
             }
@@ -1275,12 +1276,20 @@ mod history_tests {
     }
 
     #[test]
+    fn placement_key_includes_zoom_even_when_physical_rect_is_unchanged() {
+        let rect = crate::native::PreviewRect(0, 0, 320, 180);
+        assert_ne!(
+            PreviewPlacement::new(rect, rect, 1.25),
+            PreviewPlacement::new(rect, rect, 1.5)
+        );
+    }
+    #[test]
     fn renaming_a_sender_invalidates_its_old_presentation() {
         let (mut app, _profile) = fixture();
         let mut source = app.config.sources[0].clone();
         let rect = crate::native::PreviewRect(0, 0, 320, 180);
         app.runtime.start(&source, true).unwrap();
-        app.placed = Some((source.id, rect, rect));
+        app.placed = Some((source.id, PreviewPlacement::new(rect, rect, 1.0)));
         source.name.push_str("-renamed");
         app.commit_source(source, true).unwrap();
         assert!(app.placed.is_none());

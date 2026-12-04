@@ -147,15 +147,25 @@ def screen_color(hwnd, x, y):
         u.ReleaseDC(None, dc)
 
 
-def samples():
+def sample_log():
     log = profile / "panel-receiver.csv"
     if not log.exists():
         return []
     return [
         tuple(map(int, row.split(",")))
         for row in log.read_text().rpartition("\n")[0].splitlines()
-        if row.count(",") == 5 and not row.endswith(",")
+        if row.count(",") == 6 and not row.endswith(",")
     ]
+
+
+def samples():
+    return [row[:-1] for row in sample_log()]
+
+
+def performance_counter():
+    value = C.c_longlong()
+    C.windll.kernel32.QueryPerformanceCounter(C.byref(value))
+    return value.value
 
 
 def mouse(hwnd, msg, x, y):
@@ -164,11 +174,14 @@ def mouse(hwnd, msg, x, y):
     u.SetCursorPos(pt.x, pt.y)
     u.WindowFromPoint.argtypes = [W.POINT]
     u.WindowFromPoint.restype = W.HWND
+    timestamp = None
     if msg in (0x201, 0x202):
         assert u.GetForegroundWindow() == hwnd, "isolated test window lost focus"
         assert u.WindowFromPoint(pt) == hwnd, (pt.x, pt.y, u.WindowFromPoint(pt), hwnd)
+        timestamp = performance_counter()
         u.mouse_event(2 if msg == 0x201 else 4, 0, 0, 0, 0)
     time.sleep(0.14)
+    return timestamp
 
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -305,6 +318,12 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         u.ShowWindow(hwnd, 6)
         time.sleep(0.45)
         assert u.IsIconic(hwnd)
+        wait(
+            lambda: (
+                (profile / "metrics.tsv").read_text().splitlines()[-1].split()[5] == "0"
+            ),
+            3,
+        )
         u.ShowWindow(hwnd, 9)
         u.SetForegroundWindow(hwnd)
         wait_purple()
@@ -351,24 +370,64 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         mouse(hwnd, 0x202, x - 38, y + 20)
         wait_purple()
         assert observed[-1][:2] == initial_css and canvas()["width"] == 1000
-        # The bottom-right handle is centered on the page edge.
+        if os.getenv("URL2SPOUT_TEST_PREVIEW_DELAY") == "1":
+            # Stall one browser-thread placement. The pointer must keep producing
+            # UI-side offers while that STA is still inside its first command.
+            (profile / "stall-next-move").touch()
+            mouse(hwnd, 0x200, x + 1, y + 1)
+            mouse(hwnd, 0x201, x + 1, y + 1)
+            mouse(hwnd, 0x200, x - 8, y + 4)
+            wait(lambda: (profile / "move-stalled").exists(), 3)
+            mouse(hwnd, 0x200, x - 18, y + 8)
+            mouse(hwnd, 0x200, x - 28, y + 12)
+            wait(
+                lambda: (
+                    (profile / "moves-during-stall").exists()
+                    and len((profile / "moves-during-stall").read_text().splitlines())
+                    >= 2
+                ),
+                2,
+            )
+            wait(lambda: (profile / "move-resumed").exists())
+            offered = (profile / "moves-during-stall").read_text().splitlines()
+
+            def applied():
+                path = profile / "applied-after-stall"
+                return path.read_text().splitlines() if path.exists() else []
+
+            wait(lambda: applied() and applied()[-1] == offered[-1])
+            assert all(v not in applied() for v in offered[:-1]), (offered, applied())
+            wait(lambda: screen_color(hwnd, (x + x0) // 2, (y + y0) // 2) == 0x26B952)
+            key(27)
+            mouse(hwnd, 0x202, x - 28, y + 12)
+            wait_purple()
+        # The same QPC clock timestamps input and receiver samples in both processes.
         mouse(hwnd, 0x200, x + 1, y + 1)
-        mouse(hwnd, 0x201, x + 1, y + 1)
+        down = mouse(hwnd, 0x201, x + 1, y + 1)
+
+        def held_since_down():
+            # The receiver reads its preceding staging copy. Allow two in-flight samples
+            # from pointer down, and require a frozen baseline before the first move.
+            return [row for row in sample_log() if row[-1] >= down][2:]
+
+        wait(lambda: len(held_since_down()) >= 3)
+        baseline = held_since_down()[0][:-1]
+        assert all(row[:-1] == baseline for row in held_since_down())
         mouse(hwnd, 0x200, x - 38, y + 20)
-        time.sleep(0.35)
-        mark = len(samples())
         time.sleep(0.55)
-        held = samples()[mark:]
-        assert len(held) > 3 and len(set(held)) == 1 and held[0][:2] == (1000, 600), (
-            held
-        )
         color = screen_color(hwnd, (x + x0) // 2, (y + y0) // 2)
         assert color == 0x26B952, (
             "CSS breakpoint must be visible before release",
             hex(color),
             observed,
         )
-        mouse(hwnd, 0x202, x - 38, y + 20)
+        up = mouse(hwnd, 0x202, x - 38, y + 20)
+        held = [row[:-1] for row in held_since_down() if row[-1] < up]
+        assert (
+            len(held) > 5
+            and all(row == baseline for row in held)
+            and baseline[:2] == (1000, 600)
+        ), held
         wait(lambda: observed[-1][0] != initial_css[0])
         wait(lambda: canvas()["width"] != 1000)
         dims = (canvas()["width"], canvas()["height"])
@@ -397,6 +456,54 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         assert samples()[-1] == frozen
         click(155, 162)
         wait(lambda: samples()[-1][:2] == (canvas()["width"], canvas()["height"]))
+        if os.getenv("URL2SPOUT_TEST_PREVIEW_DELAY") == "1":
+
+            def chord(code):
+                u.keybd_event(17, 0, 0, 0)
+                try:
+                    key(code)
+                finally:
+                    u.keybd_event(17, 0, 2, 0)
+
+            chord(90)
+            wait_purple()
+            # Egui keyboard zoom changes its pixel scale without changing Windows DPI.
+            for i in range(4):
+                chord(0xBB)
+                time.sleep(0.15)
+
+            def zoomed():
+                row = (profile / "applied-placement").read_text().split()
+                return (
+                    list(map(float, row))
+                    if len(row) == 5 and float(row[-1]) > unit * 1.35
+                    else None
+                )
+
+            l, t, r, b, px = wait(zoomed, 4)
+            print(
+                "Checking zoomed handles at",
+                px,
+                "physical pixels per egui point on",
+                unit,
+                "Windows scale",
+                flush=True,
+            )
+            time.sleep(0.35)
+            w, _, frame = capture(hwnd)
+            for cx, dx in ((l, 1), (r, -1)):
+                for cy, dy in ((t, 1), (b, -1)):
+                    # Inside the handle, past the cutout that unzoomed DPI would leave.
+                    xh = round(cx + dx * 3.9 * px)
+                    yh = round(cy + dy * 1.7 * px)
+                    i = (yh * w + xh) * 4
+                    assert not purple(int.from_bytes(frame[i : i + 3], "big")), (
+                        "zoomed handle was covered",
+                        px,
+                        xh,
+                        yh,
+                    )
+            chord(48)
         assert len({v[2] for v in observed}) == 1
         (profile / "panel-finished").touch()
         assert probe.wait(5) == 0

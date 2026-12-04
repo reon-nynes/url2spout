@@ -15,6 +15,8 @@
 #include <thread>
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <winrt/Windows.System.h>
@@ -37,6 +39,8 @@ ComPtr<ICoreWebView2Environment3> environment;
 ComPtr<IWICImagingFactory> imaging;
 fs::path profile;
 ViewportOffers offers;
+LatestOffers<Api::Placement> placements;
+constexpr UINT move_message = WM_APP + 47;
 uint64_t next_generation = 0;
 struct Page;
 std::map<uint64_t, std::shared_ptr<Page>> pages;
@@ -64,6 +68,7 @@ struct Page : std::enable_shared_from_this<Page> {
   std::wstring url, js;
   bool stopped = false, paused = false, pending = false, pixel = false,
        loaded = false;
+  bool needs_paint_fence = false, fence_inflight = false;
   bool snapshot_inflight = false, have_capture = false, recovering = false,
        failed = false;
   Clock::time_point deadline{}, capture_start{}, next_snapshot{}, retry_at{};
@@ -145,6 +150,7 @@ struct Page : std::enable_shared_from_this<Page> {
                    ICoreWebView2NavigationStartingEventArgs *) -> HRESULT {
               if (auto self = weak.lock()) {
                 self->loaded = false;
+                self->needs_paint_fence = self->fence_inflight = false;
                 ++self->revision;
                 self->pending = false;
               }
@@ -283,6 +289,8 @@ struct Page : std::enable_shared_from_this<Page> {
   }
   void resize(unsigned width, unsigned height, unsigned rate, double dpr) {
     ++revision;
+    needs_paint_fence = true;
+    fence_inflight = false;
     committed_w = w = width;
     committed_h = h = height;
     fps = rate;
@@ -324,6 +332,86 @@ struct Page : std::enable_shared_from_this<Page> {
     pending = true;
     have_capture = true;
     publish();
+  }
+  using Json = winrt::Windows::Data::Json::JsonObject;
+  using JsonValue = winrt::Windows::Data::Json::JsonValue;
+  using FenceStep = std::function<void(Page &, const Json &)>;
+  // All replies belong to a single controller revision. A navigation or a
+  // subsequent resize invalidates the entire chain, including a late reply.
+  void fence_command(const wchar_t *method, const wchar_t *args,
+                     FenceStep next) {
+    auto weak = weak_from_this();
+    auto result = web->CallDevToolsProtocolMethod(
+        method, args,
+        Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+            [weak, version = revision,
+             next = std::move(next)](HRESULT hr, LPCWSTR json) -> HRESULT {
+              if (auto self = weak.lock();
+                  self && self->revision == version && !self->stopped) {
+                try {
+                  check_hresult(hr);
+                  next(*self, Json::Parse(json));
+                } catch (...) {
+                  self->fence_inflight = false;
+                  self->next_snapshot = Clock::now() + 250ms;
+                }
+              }
+              return S_OK;
+            })
+            .Get());
+    if (FAILED(result)) {
+      fence_inflight = false;
+      next_snapshot = Clock::now() + 250ms;
+    }
+  }
+  void wait_for_resize_paint() {
+    fence_inflight = true;
+    // Use an isolated world so the page cannot replace the frame scheduler or
+    // Promise constructor. The script installs no listeners or DOM/CSS changes.
+    fence_command(L"Page.getFrameTree", L"{}", [](Page &p, const Json &tree) {
+      Json args;
+      args.Insert(L"frameId", tree.GetNamedObject(L"frameTree")
+                                  .GetNamedObject(L"frame")
+                                  .GetNamedValue(L"id"));
+      args.Insert(L"worldName",
+                  JsonValue::CreateStringValue(L"url2spout-resize"));
+      p.fence_command(
+          L"Page.createIsolatedWorld", args.Stringify().c_str(),
+          [](Page &p, const Json &world) {
+            Json eval;
+            eval.Insert(L"contextId",
+                        world.GetNamedValue(L"executionContextId"));
+            eval.Insert(L"timeout", JsonValue::CreateNumberValue(5000));
+            eval.Insert(L"awaitPromise", JsonValue::CreateBooleanValue(true));
+            eval.Insert(L"returnByValue", JsonValue::CreateBooleanValue(true));
+            // One frame applies layout, the next runs after that paint
+            // opportunity.
+            const wchar_t *done = L"resolve(true)";
+#ifdef URL2SPOUT_VERIFY
+            if (GetEnvironmentVariableW(L"URL2SPOUT_TEST_FENCE_DELAY", nullptr,
+                                        0))
+              done = L"setTimeout(()=>resolve(true),650)";
+#endif
+            std::wstring script =
+                L"new Promise(resolve=>requestAnimationFrame(()=>{void "
+                L"document.documentElement?.getBoundingClientRect();"
+                L"requestAnimationFrame(()=>";
+            script += done;
+            script += L")}))";
+            eval.Insert(L"expression", JsonValue::CreateStringValue(script));
+            p.fence_command(
+                L"Runtime.evaluate", eval.Stringify().c_str(),
+                [](Page &p, const Json &reply) {
+                  if (reply.HasKey(L"exceptionDetails") ||
+                      !reply.GetNamedObject(L"result").GetNamedBoolean(L"value",
+                                                                       false))
+                    throw hresult_error(E_FAIL);
+                  p.needs_paint_fence = false;
+                  p.fence_inflight = false;
+                  p.next_snapshot = {};
+                });
+          });
+    });
   }
   void snapshot() {
     ComPtr<IStream> stream;
@@ -449,13 +537,17 @@ struct Page : std::enable_shared_from_this<Page> {
       fallback();
     if (pixel && !snapshot_inflight && now >= next_snapshot) {
       next_snapshot = now + std::chrono::nanoseconds(1000000000 / fps);
-      snapshot();
+      if (needs_paint_fence) {
+        if (!fence_inflight)
+          wait_for_resize_paint();
+      } else
+        snapshot();
     }
     publish();
   }
   void close() {
     display.detach();
-    display_surface=nullptr;
+    display_surface = nullptr;
     stopped = true;
     ++revision;
     stop_capture();
@@ -476,6 +568,39 @@ struct Page : std::enable_shared_from_this<Page> {
   }
 };
 LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+  if (msg == move_message) {
+    if (auto placement = placements.take(w)) {
+#ifdef URL2SPOUT_VERIFY
+      if (GetEnvironmentVariableW(L"URL2SPOUT_TEST_PREVIEW_DELAY", nullptr,
+                                  0) &&
+          fs::remove(profile / "stall-next-move")) {
+        std::ofstream(profile / "move-stalled") << "1";
+        std::this_thread::sleep_for(950ms);
+        std::ofstream(profile / "move-resumed") << "1";
+      }
+      if (GetEnvironmentVariableW(L"URL2SPOUT_TEST_PREVIEW_DELAY", nullptr,
+                                  0)) {
+        auto r = placement->panel;
+        if(fs::exists(profile/"move-resumed"))
+          std::ofstream(profile/"applied-after-stall",std::ios::app)<<r.right<<"\n";
+        std::ofstream(profile / "applied-placement")
+            << r.left << " " << r.top << " " << r.right << " " << r.bottom
+            << " " << placement->pixels_per_point;
+      }
+#endif
+      auto page = pages.find(w);
+      if (page != pages.end() && page->second->display.attached())
+        try {
+          page->second->display.place(placement->panel, placement->clip,
+                                      placement->pixels_per_point);
+        } catch (const hresult_error &error) {
+          // Keep the last successfully presented rectangle. Presentation failures
+          // must not tear down the independent capture session.
+          OutputDebugStringW(error.message().c_str());
+        }
+    }
+    return 0;
+  }
   if (msg == command_message) {
     std::unique_ptr<std::function<void()>> command(
         reinterpret_cast<std::function<void()> *>(l));
@@ -571,6 +696,7 @@ void remove_page(uint64_t id) {
     KillTimer(host, 1);
 }
 void close_page(uint64_t id) {
+  placements.take(id);
   offers.take(id);
   on_sta([=] { remove_page(id); });
 }
@@ -622,7 +748,7 @@ void begin_resize(uint64_t id) {
   });
 }
 void offer_viewport(uint64_t id, unsigned w, unsigned h) {
-  if (!offers.put(id, w, h))
+  if (!offers.put(id, {w, h}))
     return;
   auto *command = new std::function<void()>([id] {
     auto size = offers.take(id);
@@ -673,8 +799,7 @@ int preview(uint64_t id, unsigned w, unsigned h, uint8_t *data) {
 }
 // The source visual stays untransformed. This surface samples that visual
 // in compositor space, independently of the capture pool and sender.
-int place_preview(uint64_t id, intptr_t hwnd, PreviewRect panel,
-                  PreviewRect clip) {
+int place_preview(uint64_t id, intptr_t hwnd, Api::Placement placement) {
   try {
     return on_sta([=] {
       auto p = pages.at(id);
@@ -688,8 +813,8 @@ int place_preview(uint64_t id, intptr_t hwnd, PreviewRect panel,
           p->display.attach(compositor, reinterpret_cast<HWND>(hwnd), surface);
           p->display_surface = surface;
         }
-        p->display.place(panel, clip,
-                         GetDpiForWindow(reinterpret_cast<HWND>(hwnd)) / 96.f);
+        p->display.place(placement.panel, placement.clip,
+                         placement.pixels_per_point);
         return 1;
       } catch (...) {
         // A presentation failure must leave the publisher and capture pool
@@ -703,7 +828,23 @@ int place_preview(uint64_t id, intptr_t hwnd, PreviewRect panel,
     return 0;
   }
 }
+int move_preview(uint64_t id, Api::Placement placement) {
+#ifdef URL2SPOUT_VERIFY
+  if (GetEnvironmentVariableW(L"URL2SPOUT_TEST_PREVIEW_DELAY", nullptr, 0) &&
+      fs::exists(profile / "move-stalled") &&
+      !fs::exists(profile / "move-resumed"))
+    std::ofstream(profile / "moves-during-stall", std::ios::app)
+        << placement.panel.right << "\n";
+#endif
+  if (!placements.put(id, placement))
+    return 1;
+  if (PostMessageW(host, move_message, id, 0))
+    return 1;
+  placements.take(id);
+  return 0;
+}
 void detach_preview(uint64_t id) {
+  placements.take(id);
   with_page(id, [](Page &p) {
     p.display.detach();
     p.display_surface = nullptr;
@@ -771,7 +912,7 @@ int cache() {
 const Api api = {open_page,  close_page,    pause_page,   reload_page,
                  style_page, resize_page,   stats,        preview,
                  cache,      navigate_page, begin_resize, offer_viewport,
-                 end_resize, place_preview, detach_preview};
+                 end_resize, place_preview, detach_preview, move_preview};
 
 void browser_thread(HINSTANCE instance, std::promise<std::string> ready) {
   bool started = false;
@@ -851,7 +992,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (!ui)
       throw_last_error();
     auto run = reinterpret_cast<int (*)(const Api *)>(
-        GetProcAddress(ui, "url2spout_run_v4"));
+        GetProcAddress(ui, "url2spout_run_v5"));
     if (!run)
       throw_last_error();
     std::promise<std::string> ready;

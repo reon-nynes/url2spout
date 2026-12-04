@@ -43,9 +43,25 @@ impl Stats {
             .into_owned()
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct PreviewRect(pub i32, pub i32, pub i32, pub i32);
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+pub struct PreviewPlacement {
+    pub panel: PreviewRect,
+    pub clip: PreviewRect,
+    pub pixels_per_point: f32,
+}
+impl PreviewPlacement {
+    pub fn new(panel: PreviewRect, clip: PreviewRect, pixels_per_point: f32) -> Self {
+        Self {
+            panel,
+            clip,
+            pixels_per_point,
+        }
+    }
+}
 #[repr(C)]
 pub struct Api {
     open: extern "C" fn(u64, *const Options, *mut Stats) -> i32,
@@ -61,8 +77,9 @@ pub struct Api {
     pub begin_resize: extern "C" fn(u64),
     pub offer_viewport: extern "C" fn(u64, u32, u32),
     pub end_resize: extern "C" fn(u64, u32, u32, i32),
-    pub place_preview: extern "C" fn(u64, isize, PreviewRect, PreviewRect) -> i32,
+    pub place_preview: extern "C" fn(u64, isize, PreviewPlacement) -> i32,
     pub detach_preview: extern "C" fn(u64),
+    pub move_preview: extern "C" fn(u64, PreviewPlacement) -> i32,
 }
 impl Api {
     pub fn start(&self, s: &Source, transparent: bool) -> Result<Stats, String> {
@@ -115,7 +132,7 @@ impl Api {
 
 #[cfg(test)]
 pub(crate) mod test_backend {
-    use super::{Api, Options, PreviewRect, Stats};
+    use super::{Api, Options, PreviewPlacement, Stats};
     use std::{cell::RefCell, ffi::c_char};
 
     #[derive(Debug, PartialEq)]
@@ -162,6 +179,7 @@ pub(crate) mod test_backend {
         end_resize,
         place_preview: no_place,
         detach_preview: noop_detach,
+        move_preview: no_move,
     };
 
     extern "C" fn navigate_page(id: u64, url: *const c_char) -> i32 {
@@ -182,7 +200,10 @@ pub(crate) mod test_backend {
     extern "C" fn no_reload(_: u64) {}
     extern "C" fn no_style(_: u64, _: *const c_char) {}
     extern "C" fn no_stats(_: u64, _: *mut Stats) {}
-    extern "C" fn no_place(_: u64, _: isize, _: PreviewRect, _: PreviewRect) -> i32 {
+    extern "C" fn no_place(_: u64, _: isize, _: PreviewPlacement) -> i32 {
+        0
+    }
+    extern "C" fn no_move(_: u64, _: PreviewPlacement) -> i32 {
         0
     }
     extern "C" fn noop_detach(_: u64) {}

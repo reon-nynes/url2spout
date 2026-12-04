@@ -29,6 +29,11 @@ struct Api {
   void (*begin_resize)(uint64_t);
   void (*offer_viewport)(uint64_t, uint32_t, uint32_t);
   void (*end_resize)(uint64_t, uint32_t, uint32_t, int);
-  int (*place_preview)(uint64_t, intptr_t, PreviewRect, PreviewRect);
+  struct Placement {
+    PreviewRect panel, clip;
+    float pixels_per_point;
+  };
+  int (*place_preview)(uint64_t, intptr_t, Placement);
   void (*detach_preview)(uint64_t);
+  int (*move_preview)(uint64_t, Placement);
 };

@@ -51,6 +51,12 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         a.canvas.height = 450;
         a.address = format!("{}/responsive", std::env::var("URL2SPOUT_ORIGIN").unwrap());
     }
+    if kind == "AdjacentSnapshot" {
+        a.canvas.width = 648;
+        a.canvas.height = 450;
+        a.canvas.scale = 1.25;
+        a.canvas.fps = 5;
+    }
     runtime.start(&a, true)?;
     std::fs::write(profile.join("step"), "waiting for first paint").map_err(|e| e.to_string())?;
     if kind == "ResizeWatchdog" {
@@ -77,6 +83,25 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
             state.error()
         )
     })?;
+    if kind == "AdjacentSnapshot" {
+        color(api, 1, [0, 255, 0, 255])
+            .map_err(|e| format!("{e}; initial {:?}", api.thumbnail(1, 1, 1)))?;
+        (api.begin_resize)(1);
+        let frozen = api.snapshot(1).frames;
+        (api.end_resize)(1, 649, 450, 1);
+        thread::sleep(Duration::from_millis(300));
+        if api.snapshot(1).frames != frozen {
+            return Err("Published a snapshot before the delayed paint fence".into());
+        }
+        wait("first adjacent-sized publication", || {
+            api.snapshot(1).frames > frozen
+        })?;
+        if api.thumbnail(1, 1, 1).as_deref() != Some(&[0, 0, 255, 255])
+            || api.snapshot(1).frames != frozen + 1
+        {
+            return Err("First new-size pixels retained the old CSS breakpoint".into());
+        }
+    }
     if kind == "LiveResize" {
         let mark = |s| std::fs::write(profile.join(s), "1").map_err(|e| e.to_string());
         let ack = |s| wait(s, || profile.join(s).exists());

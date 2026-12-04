@@ -1,4 +1,4 @@
-param([ValidateSet('GpuOverlay','PixelOverlay','Fallback','DeviceRecovery','Lifecycle','Profile','LiveResize','ResizeWatchdog')][string]$Case='GpuOverlay',[ValidateSet('GpuOverlay','PixelOverlay')][Alias('LiveFrameMode')][string]$FrameMode='GpuOverlay',[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'target/webview2-verification'))
+param([ValidateSet('GpuOverlay','PixelOverlay','Fallback','DeviceRecovery','Lifecycle','Profile','LiveResize','ResizeWatchdog','AdjacentSnapshot')][string]$Case='GpuOverlay',[ValidateSet('GpuOverlay','PixelOverlay')][Alias('LiveFrameMode')][string]$FrameMode='GpuOverlay',[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'target/webview2-verification'))
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $app=Join-Path $AppDir 'url2spout.exe'
@@ -15,6 +15,12 @@ $env:URL2SPOUT_FRAME_MODE=if($Case -in 'LiveResize','Lifecycle'){$FrameMode}else
 $isCef=Test-Path (Join-Path $AppDir 'libcef.dll')
 if($isCef -and $Case -eq 'DeviceRecovery'){throw 'DeviceRecovery exercises the WebView2 device-removal handler.'}
 if($Case -eq 'LiveResize'){$env:URL2SPOUT_TEST_FILE=(Resolve-Path (Join-Path $root 'tests/fixtures/responsive.html')).Path}
+if($Case -eq 'AdjacentSnapshot'){
+    if($isCef){throw 'AdjacentSnapshot verifies WebView2 CapturePreview paint settlement.'}
+    $env:URL2SPOUT_FRAME_MODE='PixelOverlay'
+    $env:URL2SPOUT_TEST_FENCE_DELAY='1'
+    $env:URL2SPOUT_TEST_FILE=(Resolve-Path (Join-Path $root 'tests/fixtures/adjacent-static.html')).Path
+}
 $server=$null
 function Run-Checks([string]$mode) {
     $env:URL2SPOUT_CASE=$mode
@@ -55,7 +61,7 @@ function Run-Checks([string]$mode) {
         if($mode -eq 'LiveResize'){
             if($env:URL2SPOUT_TEST_STALE_PNG -and !(Test-Path "$testProfile/discarded-wide-png")){throw 'Fallback did not reject the injected stale PNG'}
             if(!(Test-Path "$testProfile/live-complete")){throw 'Missing provisional resize verification'}
-        }else{ & $probe $name }
+        }elseif($mode -ne 'AdjacentSnapshot'){ & $probe $name }
         if ($LASTEXITCODE) {throw "Receiver check failed, profile at $testProfile"}
         $statusFile=Join-Path $testProfile 'sender-status.txt'
         $deadline=(Get-Date).AddSeconds(5)
@@ -65,7 +71,7 @@ function Run-Checks([string]$mode) {
             Start-Sleep -Milliseconds 50
         } while((Get-Date) -lt $deadline -and !$p.HasExited)
         if(!$status){throw "$mode returned no sender status"}
-        $expected=if($mode -in 'PixelOverlay','Fallback','ResizeWatchdog' -or ($mode -in 'LiveResize','Lifecycle' -and $FrameMode -eq 'PixelOverlay')){2}else{1}
+        $expected=if($mode -in 'PixelOverlay','Fallback','ResizeWatchdog','AdjacentSnapshot' -or ($mode -in 'LiveResize','Lifecycle' -and $FrameMode -eq 'PixelOverlay')){2}else{1}
         if($status -notlike "path=$expected *"){throw "Unexpected delivery: $status"}
         Write-Output "$mode | $status"
     } finally {
@@ -88,7 +94,7 @@ try {
     }
 } finally {
     if ($server -and !$server.HasExited) {$server.Kill()}
-    foreach ($key in 'URL2SPOUT_PROFILE','URL2SPOUT_TEST_FILE','URL2SPOUT_TEST_NAME','URL2SPOUT_FRAME_MODE','URL2SPOUT_CASE','URL2SPOUT_ORIGIN','URL2SPOUT_TEST_CAPTURE_UNAVAILABLE','URL2SPOUT_TEST_DEVICE_LOSS','URL2SPOUT_TEST_NO_CEF_PAINT','URL2SPOUT_TEST_STALE_PNG') {
+    foreach ($key in 'URL2SPOUT_PROFILE','URL2SPOUT_TEST_FILE','URL2SPOUT_TEST_NAME','URL2SPOUT_FRAME_MODE','URL2SPOUT_CASE','URL2SPOUT_ORIGIN','URL2SPOUT_TEST_CAPTURE_UNAVAILABLE','URL2SPOUT_TEST_DEVICE_LOSS','URL2SPOUT_TEST_NO_CEF_PAINT','URL2SPOUT_TEST_STALE_PNG','URL2SPOUT_TEST_FENCE_DELAY') {
         Remove-Item "Env:$key" -ErrorAction SilentlyContinue
     }
 }
