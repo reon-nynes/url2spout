@@ -7,6 +7,10 @@
 #include "include/cef_client.h"
 #include "include/cef_request_context.h"
 #include "include/cef_task.h"
+#ifdef URL2SPOUT_VERIFY
+#include <filesystem>
+#include <fstream>
+#endif
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -192,6 +196,14 @@ public:
       error = "Page load failed (" + std::to_string(code) + ")";
     }
   }
+#ifdef URL2SPOUT_VERIFY
+  void trace_repaint(const char *event) {
+    if (GetEnvironmentVariableW(L"URL2SPOUT_TEST_TRACE_REPAINT", nullptr, 0))
+      if (const wchar_t *profile = _wgetenv(L"URL2SPOUT_PROFILE"))
+        std::ofstream(std::filesystem::path(profile) / "viewport-paint.tsv",
+                      std::ios::app) << event << '\t' << width << '\t' << height << '\n';
+  }
+#endif
   template <typename F>
   void paint(CefRefPtr<CefBrowser> b, PaintElementType type, F copy) {
     if (stopping || !browser || !b->IsSame(browser) || type != PET_VIEW ||
@@ -205,6 +217,10 @@ public:
     try {
       copy();
       display.present(graphics.browser_frame());
+#ifdef URL2SPOUT_VERIFY
+      if (!received)
+        trace_repaint("eligible");
+#endif
       received = true;
       if (!paused)
         publish();
@@ -220,12 +236,6 @@ public:
                const void *data, int w, int h) override {
     if (!matches_view(w, h))
       return;
-#ifdef URL2SPOUT_VERIFY
-    if (skip_resized_paint && holding) {
-      skip_resized_paint = false;
-      return;
-    }
-#endif
     paint(b, t, [&] {
       graphics.pixels(data, w, h);
       pixel = true;
@@ -242,38 +252,61 @@ public:
                    info.extra.visible_rect.height);
     });
   }
-  bool matches_view(int w, int h) const {
+  bool matches_view(int w, int h) {
     // Chromium rounds logical viewport dimensions before multiplying by DPR.
     auto matches = [this](unsigned target, int actual) {
       double extent = std::max(1.0, std::round(double(target) / scale)) * scale;
       return actual > 0 &&
              (actual == std::floor(extent) || actual == std::ceil(extent));
     };
-    return matches(width, w) && matches(height, h);
+    if (!matches(width, w) || !matches(height, h))
+      return false;
+#ifdef URL2SPOUT_VERIFY
+    if (skip_resized_paint && holding) {
+      skip_resized_paint = false;
+      return false;
+    }
+#endif
+    return true;
   }
   bool repaint_pending = false;
-  void await_software_viewport() {
-    if (!pixel || repaint_pending || received || stopping || load_failed || !browser)
+  unsigned repaint_budget = 0;
+  void await_viewport_paint() {
+    if (received || repaint_pending || !repaint_budget || stopping ||
+        load_failed || !browser)
       return;
-    // A new CSS layout can arrive in the previous size's software buffer.
-    // Once a static page stops producing damage, request a correctly sized
-    // paint without passing that stale buffer to the preview or sender.
+    // Both OSR paths can report a changed layout in the old-sized buffer.
+    // Static content may produce no further damage. Retry only while this
+    // viewport has no usable paint, with one queued task and a 3 s budget.
     CefRefPtr<Page> self(this);
-    repaint_pending = CefPostDelayedTask(TID_UI, new Action([self] {
-      self->repaint_pending = false;
-      if (!self->received && self->pixel && !self->stopping &&
-          !self->load_failed && self->browser) {
-        self->browser->GetHost()->Invalidate(PET_VIEW);
-        self->await_software_viewport();
-      }
-    }), 100);
+    repaint_pending = CefPostDelayedTask(
+        TID_UI, new Action([self] {
+          self->repaint_pending = false;
+          if (!self->received && self->repaint_budget && !self->stopping &&
+              !self->load_failed && self->browser) {
+#ifdef URL2SPOUT_VERIFY
+            self->trace_repaint("retry");
+#endif
+            --self->repaint_budget;
+            self->browser->GetHost()->Invalidate(PET_VIEW);
+            self->await_viewport_paint();
+          }
+        }), 100);
+  }
+  void watch_viewport_paint() {
+#ifdef URL2SPOUT_VERIFY
+    if (!received)
+      trace_repaint("viewport");
+#endif
+    repaint_budget = 30;
+    await_viewport_paint();
   }
 #ifdef URL2SPOUT_VERIFY
   bool skip_resized_paint = false;
 #endif
   void viewport(unsigned w, unsigned h) {
 #ifdef URL2SPOUT_VERIFY
-    skip_resized_paint = holding && pixel &&
+    skip_resized_paint = holding &&
         GetEnvironmentVariableW(L"URL2SPOUT_TEST_DROP_CEF_RESIZED_PAINT", nullptr, 0);
 #endif
     width = w;
@@ -284,7 +317,7 @@ public:
       host->NotifyScreenInfoChanged();
       host->WasResized();
       host->Invalidate(PET_VIEW);
-      await_software_viewport();
+      watch_viewport_paint();
     }
   }
   void info(Stats &s) {
@@ -399,7 +432,7 @@ void resize(uint64_t id, unsigned w, unsigned h, unsigned fps, float scale) {
       host->NotifyScreenInfoChanged();
       host->WasResized();
       host->Invalidate(PET_VIEW);
-      p->await_software_viewport();
+      p->watch_viewport_paint();
     }
   });
 }
