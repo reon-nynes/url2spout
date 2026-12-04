@@ -779,6 +779,74 @@ mod tests {
         }
     }
     #[test]
+    fn page_input_keypad_aliases_remain_owned_after_focus_returns() {
+        use crate::browser_input::still_down_with;
+        for (logical, held_vk) in [
+            (Key::Num1, 0x31),
+            (Key::Num1, 0x61),
+            (Key::Num0, 0x60),
+            (Key::Num9, 0x69),
+            (Key::Plus, 0x6b),
+            (Key::Minus, 0x6d),
+            (Key::Slash, 0x6f),
+            (Key::Period, 0x6e),
+            (Key::Comma, 0x6c),
+            (Key::Comma, 0x6e),
+        ] {
+            let pressed = Event::Key {
+                key: logical,
+                physical_key: Some(logical),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            let mut state = PageInput::default();
+            let p = pos2(150., 100.);
+            run(
+                &mut state,
+                Some(target(1)),
+                vec![press(p, true), press(p, false), pressed.clone()],
+            );
+            run(
+                &mut state,
+                Some(target(1)),
+                vec![Event::WindowFocused(false)],
+            );
+            let mut raw = RawInput {
+                events: vec![
+                    Event::WindowFocused(true),
+                    press(p, true),
+                    press(p, false),
+                    pressed.clone(),
+                    Event::Text(logical.symbol_or_name().into()),
+                ],
+                ..Default::default()
+            };
+            let mut sent = Vec::new();
+            state.route_with_keys(
+                &mut raw,
+                Some(target(2)),
+                |_, e| sent.push(e),
+                |k| still_down_with(k, |vk| vk == held_vk),
+            );
+            assert!(
+                !sent.iter().any(|e| matches!(
+                    e,
+                    BrowserInput::Key { down: true, .. } | BrowserInput::Text(_)
+                )),
+                "{logical:?} VK {held_vk:#x}: {sent:?}"
+            );
+            let (_, sent, _) = run(
+                &mut state,
+                Some(target(2)),
+                vec![release_key(logical), pressed.clone()],
+            );
+            assert!(sent
+                .iter()
+                .any(|(_, e)| matches!(e, BrowserInput::Key { down: true, .. })));
+        }
+    }
+    #[test]
     fn page_input_main_and_unavailable_target_leave_app_input_untouched() {
         let events = vec![press(pos2(10., 10.), true), key(Key::Z)];
         let (raw, sent, exit) = run(&mut PageInput::default(), None, events.clone());

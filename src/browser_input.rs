@@ -130,8 +130,33 @@ pub(crate) fn still_down(key: egui::Key) -> bool {
     extern "system" {
         fn GetAsyncKeyState(vkey: i32) -> i16;
     }
+    still_down_with(key, |vk| unsafe { GetAsyncKeyState(vk as i32) < 0 })
+}
+pub(crate) fn still_down_with(key: egui::Key, mut down: impl FnMut(u32) -> bool) -> bool {
     let (_, _, vk) = names(key, false);
-    vk != 0 && unsafe { GetAsyncKeyState(vk as i32) < 0 }
+    if vk != 0 && down(vk) {
+        return true;
+    }
+    // egui-winit folds the number row and keypad into the same egui keys.
+    // Check only the aliases of this held key. Keypad Enter shares VK_RETURN.
+    match key {
+        egui::Key::Num0
+        | egui::Key::Num1
+        | egui::Key::Num2
+        | egui::Key::Num3
+        | egui::Key::Num4
+        | egui::Key::Num5
+        | egui::Key::Num6
+        | egui::Key::Num7
+        | egui::Key::Num8
+        | egui::Key::Num9 => down(0x60 + vk - u32::from(b'0')),
+        egui::Key::Plus => down(0x6b),                // VK_ADD
+        egui::Key::Minus => down(0x6d),               // VK_SUBTRACT
+        egui::Key::Slash => down(0x6f),               // VK_DIVIDE
+        egui::Key::Period => down(0x6e),              // VK_DECIMAL
+        egui::Key::Comma => down(0x6c) || down(0x6e), // separator or decimal comma
+        _ => false,
+    }
 }
 impl BrowserInput {
     pub(crate) fn protocol(self) -> (InputKind, Value) {
@@ -208,6 +233,27 @@ impl BrowserInput {
                 }
                 (InputKind::Key, params)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn focus_regain_checks_only_the_released_keys_virtual_codes() {
+        for (key, allowed) in [
+            (egui::Key::Num1, &[0x31, 0x61][..]),
+            (egui::Key::Minus, &[0xbd, 0x6d]),
+            (egui::Key::Comma, &[0xbc, 0x6c, 0x6e]),
+            (egui::Key::Z, &[0x5a]),
+        ] {
+            let mut seen = Vec::new();
+            assert!(!still_down_with(key, |vk| {
+                seen.push(vk);
+                false
+            }));
+            assert_eq!(seen, allowed);
         }
     }
 }
