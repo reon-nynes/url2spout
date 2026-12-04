@@ -28,7 +28,11 @@ bool decode_snapshot(IWICImagingFactory *factory, IStream *stream,
     auto rounded = [actual](double value) {
       return actual == std::floor(value) || actual == std::ceil(value);
     };
-    return rounded(target * factor) || rounded(logical * page_scale * factor);
+    // A fractional CSS viewport may be rounded outward before rasterizing
+    // (649 raw pixels at 1.25 DPR can yield 520 CSS pixels, then 650 PNG pixels).
+    const double outward = std::ceil(target / page_scale);
+    return rounded(target * factor) || rounded(logical * page_scale * factor) ||
+           actual == std::ceil(outward * page_scale * factor);
   };
   auto eligible = [&](double factor) {
     return matches(width, w, factor) && matches(height, h, factor);

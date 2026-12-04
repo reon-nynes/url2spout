@@ -3,6 +3,7 @@
 #include "snapshot.h"
 #include "viewport_offers.h"
 #include <DispatcherQueue.h>
+#include "desktop_preview.h"
 #include <WebView2.h>
 #include <chrono>
 #include <filesystem>
@@ -68,6 +69,8 @@ struct Page : std::enable_shared_from_this<Page> {
   Clock::time_point deadline{}, capture_start{}, next_snapshot{}, retry_at{};
   std::string error;
   ContainerVisual visual{nullptr};
+  CompositionVisualSurface display_surface{nullptr};
+  DesktopPreview display;
   Direct3D11CaptureFramePool pool{nullptr};
   GraphicsCaptureSession session{nullptr};
   Direct3D11::IDirect3DDevice device{nullptr};
@@ -272,6 +275,7 @@ struct Page : std::enable_shared_from_this<Page> {
   }
   void set_bounds() {
     visual.Size({float(w), float(h)});
+    if (display_surface) display_surface.SourceSize(visual.Size());
     ComPtr<ICoreWebView2Controller3> sized;
     check_hresult(controller.As(&sized));
     check_hresult(sized->put_RasterizationScale(scale));
@@ -450,6 +454,8 @@ struct Page : std::enable_shared_from_this<Page> {
     publish();
   }
   void close() {
+    display.detach();
+    display_surface=nullptr;
     stopped = true;
     ++revision;
     stop_capture();
@@ -665,6 +671,44 @@ int preview(uint64_t id, unsigned w, unsigned h, uint8_t *data) {
   });
   return result;
 }
+// The source visual stays untransformed. This surface samples that visual
+// in compositor space, independently of the capture pool and sender.
+int place_preview(uint64_t id, intptr_t hwnd, PreviewRect panel,
+                  PreviewRect clip) {
+  try {
+    return on_sta([=] {
+      auto p = pages.at(id);
+      if (!p->visual)
+        return 0;
+      try {
+        if (!p->display.attached()) {
+          auto surface = compositor.CreateVisualSurface();
+          surface.SourceVisual(p->visual);
+          surface.SourceSize(p->visual.Size());
+          p->display.attach(compositor, reinterpret_cast<HWND>(hwnd), surface);
+          p->display_surface = surface;
+        }
+        p->display.place(panel, clip,
+                         GetDpiForWindow(reinterpret_cast<HWND>(hwnd)) / 96.f);
+        return 1;
+      } catch (...) {
+        // A presentation failure must leave the publisher and capture pool
+        // alone.
+        p->display.detach();
+        p->display_surface = nullptr;
+        return 0;
+      }
+    });
+  } catch (...) {
+    return 0;
+  }
+}
+void detach_preview(uint64_t id) {
+  with_page(id, [](Page &p) {
+    p.display.detach();
+    p.display_surface = nullptr;
+  });
+}
 using CacheResult = std::shared_ptr<std::promise<bool>>;
 HRESULT clear_disk_cache(ICoreWebView2 *web,
                          ComPtr<ICoreWebView2Controller> temporary,
@@ -727,7 +771,7 @@ int cache() {
 const Api api = {open_page,  close_page,    pause_page,   reload_page,
                  style_page, resize_page,   stats,        preview,
                  cache,      navigate_page, begin_resize, offer_viewport,
-                 end_resize};
+                 end_resize, place_preview, detach_preview};
 
 void browser_thread(HINSTANCE instance, std::promise<std::string> ready) {
   bool started = false;
@@ -807,7 +851,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (!ui)
       throw_last_error();
     auto run = reinterpret_cast<int (*)(const Api *)>(
-        GetProcAddress(ui, "url2spout_run_v3"));
+        GetProcAddress(ui, "url2spout_run_v4"));
     if (!run)
       throw_last_error();
     std::promise<std::string> ready;

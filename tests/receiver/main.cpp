@@ -184,6 +184,39 @@ int main(int argc, char **argv) {
   receiver.SetReceiverName(argv[1]);
   if (!receiver.OpenDirectX11())
     return 3;
+  if (argc == 3 && std::string(argv[2]) == "panel") {
+    // Keep a single named subscriber connected for the entire desktop test.
+    const std::filesystem::path dir(std::getenv("URL2SPOUT_PROFILE"));
+    std::ofstream log(dir / "panel-receiver.csv");
+    bool connected = false;
+    std::vector<unsigned char> image;
+    auto start = std::chrono::steady_clock::now();
+    while (!std::filesystem::exists(dir / "panel-finished") &&
+           std::chrono::steady_clock::now() - start <
+               std::chrono::seconds(90)) {
+      auto w = receiver.GetSenderWidth(), h = receiver.GetSenderHeight();
+      if (!w || !h) {
+        w = 16;
+        h = 16;
+      }
+      image.resize(size_t(w) * h * 4);
+      bool ok = receiver.ReceiveImage(image.data(), w, h, false, false);
+      bool updated = receiver.IsUpdated();
+      if (connected && (!ok || receiver.GetSenderIndex(argv[1]) < 0 ||
+                        std::string(receiver.GetSenderName()) != argv[1]))
+        return 42;
+      if (ok && !updated && w == receiver.GetSenderWidth() &&
+          h == receiver.GetSenderHeight()) {
+        auto *pixel = &image[4 * (w * (h / 2) + w / 2)];
+        log << w << ',' << h << ',' << receiver.GetSenderFrame() << ','
+            << int(pixel[0]) << ',' << int(pixel[1]) << ',' << int(pixel[2])
+            << std::endl;
+        connected = true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(35));
+    }
+    return connected ? 0 : 41;
+  }
   if (argc == 3 && std::string(argv[2]) == "live")
     return live(receiver, argv[1]);
   if (argc == 3 && std::string(argv[2]) == "navigation") {

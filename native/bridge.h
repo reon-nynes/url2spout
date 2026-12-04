@@ -11,6 +11,10 @@ struct Stats {
   int path, failed;
   char name[256], error[512];
 };
+// Physical pixels relative to the presentation HWND client origin.
+struct PreviewRect {
+  int32_t left, top, right, bottom;
+};
 struct Api {
   int (*open)(uint64_t, const Options *, Stats *);
   void (*close)(uint64_t);
@@ -25,4 +29,6 @@ struct Api {
   void (*begin_resize)(uint64_t);
   void (*offer_viewport)(uint64_t, uint32_t, uint32_t);
   void (*end_resize)(uint64_t, uint32_t, uint32_t, int);
+  int (*place_preview)(uint64_t, intptr_t, PreviewRect, PreviewRect);
+  void (*detach_preview)(uint64_t);
 };

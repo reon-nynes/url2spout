@@ -43,6 +43,9 @@ impl Stats {
             .into_owned()
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct PreviewRect(pub i32, pub i32, pub i32, pub i32);
 #[repr(C)]
 pub struct Api {
     open: extern "C" fn(u64, *const Options, *mut Stats) -> i32,
@@ -58,6 +61,8 @@ pub struct Api {
     pub begin_resize: extern "C" fn(u64),
     pub offer_viewport: extern "C" fn(u64, u32, u32),
     pub end_resize: extern "C" fn(u64, u32, u32, i32),
+    pub place_preview: extern "C" fn(u64, isize, PreviewRect, PreviewRect) -> i32,
+    pub detach_preview: extern "C" fn(u64),
 }
 impl Api {
     pub fn start(&self, s: &Source, transparent: bool) -> Result<Stats, String> {
@@ -110,7 +115,7 @@ impl Api {
 
 #[cfg(test)]
 pub(crate) mod test_backend {
-    use super::{Api, Options, Stats};
+    use super::{Api, Options, PreviewRect, Stats};
     use std::{cell::RefCell, ffi::c_char};
 
     #[derive(Debug, PartialEq)]
@@ -155,6 +160,8 @@ pub(crate) mod test_backend {
         begin_resize,
         offer_viewport,
         end_resize,
+        place_preview: no_place,
+        detach_preview: noop_detach,
     };
 
     extern "C" fn navigate_page(id: u64, url: *const c_char) -> i32 {
@@ -175,6 +182,10 @@ pub(crate) mod test_backend {
     extern "C" fn no_reload(_: u64) {}
     extern "C" fn no_style(_: u64, _: *const c_char) {}
     extern "C" fn no_stats(_: u64, _: *mut Stats) {}
+    extern "C" fn no_place(_: u64, _: isize, _: PreviewRect, _: PreviewRect) -> i32 {
+        0
+    }
+    extern "C" fn noop_detach(_: u64) {}
     extern "C" fn no_preview(_: u64, _: u32, _: u32, _: *mut u8) -> i32 {
         0
     }

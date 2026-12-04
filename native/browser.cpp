@@ -426,9 +426,21 @@ int clear_cache() {
 }
 } // namespace
 extern const Api browser_api = {
-    open,         close,          pause,     reload,      style,
-    resize,       stats,          preview,   clear_cache, navigate,
-    begin_resize, offer_viewport, end_resize};
+    open,
+    close,
+    pause,
+    reload,
+    style,
+    resize,
+    stats,
+    preview,
+    clear_cache,
+    navigate,
+    begin_resize,
+    offer_viewport,
+    end_resize,
+    [](uint64_t, intptr_t, PreviewRect, PreviewRect) {return 0; },
+    [](uint64_t) {}};
 void close_all_browsers() {
   on_ui([] {
     for (auto &item : pages)

@@ -120,6 +120,7 @@ struct App {
     resize_owner: Option<u64>,
     transform: transform::Transform,
     preview: Option<egui::TextureHandle>,
+    placed: Option<(u64, crate::native::PreviewRect, crate::native::PreviewRect)>,
     last_preview: Option<(u64, u64)>,
     next_preview: Instant,
     next_stats: Instant,
@@ -181,6 +182,7 @@ impl App {
             resize_owner: None,
             transform: transform::Transform::default(),
             preview: None,
+            placed: None,
             last_preview: None,
             next_preview: Instant::now(),
             next_stats: Instant::now(),
@@ -326,6 +328,13 @@ impl App {
             return Ok(());
         }
         if !ending {
+            // A rename reopens the native page under the same source ID.
+            if current.name.trim() != next.name.trim()
+                && self.placed.is_some_and(|(id, _, _)| id == next.id)
+            {
+                (self.runtime.api.detach_preview)(next.id);
+                self.placed = None;
+            }
             self.runtime
                 .apply(current, &next, self.config.transparent)?;
         }
@@ -750,7 +759,34 @@ impl App {
                     && !self.config.energy_saving
                     && !self.hidden
                     && !ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-                if can_preview {
+                let direct = if can_preview
+                    && !self.history_modal(ctx)
+                    && !ctx.memory(|m| m.any_popup_open())
+                {
+                    let px = ctx.pixels_per_point();
+                    let key = (
+                        s.id,
+                        physical_rect(rect, px),
+                        physical_rect(area.intersect(ui.clip_rect()), px),
+                    );
+                    if self.placed != Some(key) {
+                        if let Some((old, _, _)) = self.placed.take() {
+                            if old != s.id {
+                                (self.runtime.api.detach_preview)(old);
+                            }
+                        }
+                        if (self.runtime.api.place_preview)(s.id, self.hwnd, key.1, key.2) != 0 {
+                            self.placed = Some(key);
+                        }
+                    }
+                    self.placed.is_some()
+                } else {
+                    if let Some((id, _, _)) = self.placed.take() {
+                        (self.runtime.api.detach_preview)(id);
+                    }
+                    false
+                };
+                if can_preview && !direct {
                     let a = active.unwrap();
                     if Some((s.id, a.stats.frames)) != self.last_preview
                         && Instant::now() >= self.next_preview
@@ -783,7 +819,7 @@ impl App {
                 }
                 let painter = ui.painter_at(rect.intersect(area));
                 painter.rect_filled(rect, 3., Color32::from_rgb(51, 57, 58));
-                if let (true, Some(preview)) = (can_preview, &self.preview) {
+                if can_preview && (direct || self.preview.is_some()) {
                     let side = 11.;
                     let mut row = 0;
                     let mut y = rect.top();
@@ -800,12 +836,14 @@ impl App {
                         y += side;
                         row += 1;
                     }
-                    painter.image(
-                        preview.id(),
-                        rect,
-                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
-                        Color32::WHITE,
-                    );
+                    if !direct {
+                        painter.image(
+                            self.preview.as_ref().unwrap().id(),
+                            rect,
+                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                            Color32::WHITE,
+                        );
+                    }
                 } else {
                     let text = if active.is_none() {
                         l.t("Output stopped", "输出已停止")
@@ -1020,6 +1058,15 @@ impl eframe::App for App {
         }) {
             self.cancel_resize();
         }
+        if self.hidden
+            || self
+                .placed
+                .is_some_and(|(id, _, _)| Some(id) != self.selected)
+        {
+            if let Some((id, _, _)) = self.placed.take() {
+                (self.runtime.api.detach_preview)(id);
+            }
+        }
         if self.hidden {
             return;
         }
@@ -1035,12 +1082,13 @@ impl eframe::App for App {
                 for (&id, active) in &self.runtime.active {
                     let _ = writeln!(
                         file,
-                        "{}\t{}\t{}\t{}\t{}",
+                        "{}\t{}\t{}\t{}\t{}\t{}",
                         self.started.elapsed().as_millis(),
                         id,
                         active.stats.frames,
                         active.stats.path,
-                        self.preview_reads
+                        self.preview_reads,
+                        u8::from(self.placed.is_some_and(|(source, _, _)| source == id))
                     );
                 }
             }
@@ -1106,6 +1154,14 @@ impl eframe::App for App {
         self.config.last_running = self.runtime.active.keys().copied().collect();
         self.save();
     }
+}
+fn physical_rect(r: egui::Rect, px: f32) -> crate::native::PreviewRect {
+    crate::native::PreviewRect(
+        (r.left() * px).round() as _,
+        (r.top() * px).round() as _,
+        (r.right() * px).round() as _,
+        (r.bottom() * px).round() as _,
+    )
 }
 fn field(ui: &mut egui::Ui, name: &str, value: &mut String) {
     ui.colored_label(appearance::muted(ui), name);
@@ -1203,6 +1259,7 @@ mod history_tests {
             resize_owner: None,
             transform: transform::Transform::default(),
             preview: None,
+            placed: None,
             last_preview: None,
             next_preview: Instant::now(),
             next_stats: Instant::now(),
@@ -1215,6 +1272,24 @@ mod history_tests {
         EVENTS.with_borrow_mut(Vec::clear);
         app.select(Some(1));
         (app, dir)
+    }
+
+    #[test]
+    fn renaming_a_sender_invalidates_its_old_presentation() {
+        let (mut app, _profile) = fixture();
+        let mut source = app.config.sources[0].clone();
+        let rect = crate::native::PreviewRect(0, 0, 320, 180);
+        app.runtime.start(&source, true).unwrap();
+        app.placed = Some((source.id, rect, rect));
+        source.name.push_str("-renamed");
+        app.commit_source(source, true).unwrap();
+        assert!(app.placed.is_none());
+    }
+    #[test]
+    fn preview_edges_round_client_coordinates_at_fractional_window_scale() {
+        let r = egui::Rect::from_min_max(egui::pos2(-2.4, 15.2), egui::pos2(199.6, 330.4));
+        let crate::native::PreviewRect(l, t, r, b) = physical_rect(r, 1.25);
+        assert_eq!([l, t, r, b], [-3, 19, 250, 413]);
     }
 
     #[test]
