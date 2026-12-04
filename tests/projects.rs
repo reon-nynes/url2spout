@@ -68,6 +68,61 @@ fn save_as_relocates_file_urls_without_dropping_parameters() {
 
 #[cfg(windows)]
 #[test]
+fn save_as_rebases_to_a_verbatim_destination_on_the_same_drive() {
+    let dir = tempfile::tempdir().unwrap();
+    let copies = dir.path().join("copies");
+    fs::create_dir(&copies).unwrap();
+    let page = dir.path().join("overlay #1.html");
+    fs::write(&page, "Page").unwrap();
+    let mut file_url = url::Url::from_file_path(page).unwrap();
+    file_url.set_query(Some("key=x%2Fy"));
+    file_url.set_fragment(Some("layer%20one"));
+    let mut project = ProjectDoc::new_in(dir.path()).unwrap();
+    project
+        .sources
+        .push(Source::new(1, file_url.as_str(), Canvas::default()));
+
+    let target = fs::canonicalize(&copies).unwrap().join("copy.url2spout");
+    ProjectStore::write(&project, project.base_dir(), &target).unwrap();
+    let reopened = ProjectStore::read(&target).unwrap();
+    assert_eq!(
+        reopened.doc.sources[0].address,
+        "file:../overlay%20%231.html?key=x%2Fy#layer%20one"
+    );
+    assert_eq!(
+        reopened.doc.sources[0].location().unwrap(),
+        file_url.as_str()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn save_as_matches_unc_server_case_and_distinguishes_shares() {
+    let folder = Path::new(r"\\example.test\Media\scene");
+    let mut project = ProjectDoc::new_in(folder).unwrap();
+    let address = "file://example.test/Media/scene/assets/overlay.html?key=x%2Fy#layer";
+    project
+        .sources
+        .push(Source::new(1, address, Canvas::default()));
+
+    for path in [
+        r"\\EXAMPLE.TEST\Media\scene\copies",
+        r"\\?\UNC\EXAMPLE.TEST\Media\scene\copies",
+    ] {
+        let destination = project.rebased_to(Path::new(path)).unwrap();
+        assert_eq!(
+            destination.sources[0].address,
+            "file:../assets/overlay.html?key=x%2Fy#layer"
+        );
+    }
+    let different_share = project
+        .rebased_to(Path::new(r"\\EXAMPLE.TEST\Backups\scene"))
+        .unwrap();
+    assert_eq!(different_share.sources[0].address, address);
+}
+
+#[cfg(windows)]
+#[test]
 fn save_across_drives_uses_an_absolute_file_url() {
     let destination = tempfile::tempdir().unwrap();
     let is_on_z = destination

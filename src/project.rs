@@ -240,11 +240,11 @@ pub fn rebase_source(source: &mut Source, from_dir: &Path, to_dir: &Path) -> Res
 }
 
 fn relative_file_address(url: &Url, path: &Path, directory: &Path) -> Option<String> {
-    // Windows volume prefixes differ across drives or UNC shares. Keep an absolute URL in that case.
-    if path.components().next() != directory.components().next() {
+    let base = Url::from_directory_path(directory).ok()?;
+    // Round-trip the base to normalize verbatim prefixes and UNC host casing the same way as the asset.
+    if !same_volume(path, &base.to_file_path().ok()?) {
         return None;
     }
-    let base = Url::from_directory_path(directory).ok()?;
     let relative = base.make_relative(url)?;
     let reference = if relative.starts_with("../") {
         relative
@@ -253,4 +253,28 @@ fn relative_file_address(url: &Url, path: &Path, directory: &Path) -> Option<Str
     };
     // URL references encode filenames and retain query/fragment independently of filesystem paths.
     (base.join(&reference).ok().as_ref() == Some(url)).then(|| format!("file:{reference}"))
+}
+
+#[cfg(windows)]
+fn same_volume(left: &Path, right: &Path) -> bool {
+    use std::path::{Component, Prefix};
+
+    let (Some(Component::Prefix(left)), Some(Component::Prefix(right))) =
+        (left.components().next(), right.components().next())
+    else {
+        return false;
+    };
+    match (left.kind(), right.kind()) {
+        (Prefix::Disk(left), Prefix::Disk(right)) => left.eq_ignore_ascii_case(&right),
+        (Prefix::UNC(left_host, left_share), Prefix::UNC(right_host, right_share)) => {
+            left_host.eq_ignore_ascii_case(right_host)
+                && left_share.eq_ignore_ascii_case(right_share)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(windows))]
+fn same_volume(left: &Path, right: &Path) -> bool {
+    left.components().next() == right.components().next()
 }
