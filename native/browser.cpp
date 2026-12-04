@@ -163,16 +163,22 @@ public:
       error = "Page returned HTTP " + std::to_string(http);
     apply_style();
     b->GetHost()->Invalidate(PET_VIEW);
-    if (!pixel && !load_failed) {
-      CefRefPtr<Page> self(this);
-      CefPostDelayedTask(TID_UI, new Action([self, b] {
-                           if (!self->stopping && !self->holding &&
-                               !self->received && self->browser &&
-                               b->IsSame(self->browser))
-                             self->fallback(b, "Accelerated paint unavailable");
-                         }),
-                         3000);
-    }
+    arm_paint_watchdog();
+  }
+  uint64_t paint_watchdog = 0;
+  void arm_paint_watchdog() {
+    auto generation = ++paint_watchdog;
+    if (pixel || stopping || holding || load_failed || !browser)
+      return;
+    CefRefPtr<Page> self(this);
+    CefPostDelayedTask(TID_UI, new Action([self, b = browser, generation] {
+                         if (generation == self->paint_watchdog &&
+                             !self->stopping && !self->holding &&
+                             !self->received && !self->load_failed &&
+                             self->browser && b->IsSame(self->browser))
+                           self->fallback(b, "Accelerated paint unavailable");
+                       }),
+                       3000);
   }
   void OnLoadError(CefRefPtr<CefBrowser> b, CefRefPtr<CefFrame> f,
                    ErrorCode code, const CefString &,
@@ -188,6 +194,11 @@ public:
     if (stopping || !browser || !b->IsSame(browser) || type != PET_VIEW ||
         fallback_pending)
       return;
+#ifdef URL2SPOUT_VERIFY
+    if (!pixel &&
+        GetEnvironmentVariableW(L"URL2SPOUT_TEST_NO_CEF_PAINT", nullptr, 0))
+      return;
+#endif
     try {
       copy();
       received = true;
@@ -385,6 +396,7 @@ void end_resize(uint64_t id, unsigned w, unsigned h, int commit) {
     }
     p->viewport(p->committed_w, p->committed_h);
     p->holding = false;
+    p->arm_paint_watchdog();
   });
 }
 void stats(uint64_t id, Stats *out) {

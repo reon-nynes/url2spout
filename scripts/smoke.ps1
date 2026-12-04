@@ -1,4 +1,4 @@
-param([ValidateSet('GpuOverlay','PixelOverlay','Fallback','DeviceRecovery','Lifecycle','Profile','LiveResize')][string]$Case='GpuOverlay',[ValidateSet('GpuOverlay','PixelOverlay')][string]$LiveFrameMode='GpuOverlay',[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'target/webview2-verification'))
+param([ValidateSet('GpuOverlay','PixelOverlay','Fallback','DeviceRecovery','Lifecycle','Profile','LiveResize','ResizeWatchdog')][string]$Case='GpuOverlay',[ValidateSet('GpuOverlay','PixelOverlay')][Alias('LiveFrameMode')][string]$FrameMode='GpuOverlay',[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'target/webview2-verification'))
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $app=Join-Path $AppDir 'url2spout.exe'
@@ -11,7 +11,7 @@ $name='Url2spoutTest-'+[Guid]::NewGuid().ToString('N').Substring(0,8)
 $env:URL2SPOUT_PROFILE=$testProfile
 $env:URL2SPOUT_TEST_FILE=(Resolve-Path (Join-Path $root 'tests/fixtures/overlay.html')).Path
 $env:URL2SPOUT_TEST_NAME=$name
-$env:URL2SPOUT_FRAME_MODE=if($Case -eq 'LiveResize'){$LiveFrameMode}else{$Case}
+$env:URL2SPOUT_FRAME_MODE=if($Case -in 'LiveResize','Lifecycle'){$FrameMode}else{$Case}
 $isCef=Test-Path (Join-Path $AppDir 'libcef.dll')
 if($isCef -and $Case -eq 'DeviceRecovery'){throw 'DeviceRecovery exercises the WebView2 device-removal handler.'}
 if($Case -eq 'LiveResize'){$env:URL2SPOUT_TEST_FILE=(Resolve-Path (Join-Path $root 'tests/fixtures/responsive.html')).Path}
@@ -19,6 +19,8 @@ $server=$null
 function Run-Checks([string]$mode) {
     $env:URL2SPOUT_CASE=$mode
     $opts=@{FilePath=$app;WindowStyle='Hidden';PassThru=$true}
+    if($mode -eq 'LiveResize' -and !$isCef -and $FrameMode -eq 'PixelOverlay'){$env:URL2SPOUT_TEST_STALE_PNG=1}
+    if($mode -eq 'ResizeWatchdog'){if(!$isCef){throw 'ResizeWatchdog requires CEF'};$env:URL2SPOUT_TEST_NO_CEF_PAINT=1}
     if($mode -eq 'Fallback'){
         if($isCef){$opts.ArgumentList='--disable-gpu'}else{$env:URL2SPOUT_TEST_CAPTURE_UNAVAILABLE=1}
     }
@@ -51,6 +53,7 @@ function Run-Checks([string]$mode) {
         if (Test-Path "$testProfile/failure") {throw (Get-Content "$testProfile/failure" -Raw)}
         if (!(Test-Path "$testProfile/ready")){throw "Sender did not become ready (exit $($p.ExitCode))"}
         if($mode -eq 'LiveResize'){
+            if($env:URL2SPOUT_TEST_STALE_PNG -and !(Test-Path "$testProfile/discarded-wide-png")){throw 'Fallback did not reject the injected stale PNG'}
             if(!(Test-Path "$testProfile/live-complete")){throw 'Missing provisional resize verification'}
         }else{ & $probe $name }
         if ($LASTEXITCODE) {throw "Receiver check failed, profile at $testProfile"}
@@ -62,7 +65,7 @@ function Run-Checks([string]$mode) {
             Start-Sleep -Milliseconds 50
         } while((Get-Date) -lt $deadline -and !$p.HasExited)
         if(!$status){throw "$mode returned no sender status"}
-        $expected=if($mode -in 'PixelOverlay','Fallback' -or ($mode -eq 'LiveResize' -and $LiveFrameMode -eq 'PixelOverlay')){2}else{1}
+        $expected=if($mode -in 'PixelOverlay','Fallback','ResizeWatchdog' -or ($mode -in 'LiveResize','Lifecycle' -and $FrameMode -eq 'PixelOverlay')){2}else{1}
         if($status -notlike "path=$expected *"){throw "Unexpected delivery: $status"}
         Write-Output "$mode | $status"
     } finally {
@@ -85,7 +88,7 @@ try {
     }
 } finally {
     if ($server -and !$server.HasExited) {$server.Kill()}
-    foreach ($key in 'URL2SPOUT_PROFILE','URL2SPOUT_TEST_FILE','URL2SPOUT_TEST_NAME','URL2SPOUT_FRAME_MODE','URL2SPOUT_CASE','URL2SPOUT_ORIGIN','URL2SPOUT_TEST_CAPTURE_UNAVAILABLE','URL2SPOUT_TEST_DEVICE_LOSS') {
+    foreach ($key in 'URL2SPOUT_PROFILE','URL2SPOUT_TEST_FILE','URL2SPOUT_TEST_NAME','URL2SPOUT_FRAME_MODE','URL2SPOUT_CASE','URL2SPOUT_ORIGIN','URL2SPOUT_TEST_CAPTURE_UNAVAILABLE','URL2SPOUT_TEST_DEVICE_LOSS','URL2SPOUT_TEST_NO_CEF_PAINT','URL2SPOUT_TEST_STALE_PNG') {
         Remove-Item "Env:$key" -ErrorAction SilentlyContinue
     }
 }

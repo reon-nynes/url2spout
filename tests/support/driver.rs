@@ -53,6 +53,21 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
     }
     runtime.start(&a, true)?;
     std::fs::write(profile.join("step"), "waiting for first paint").map_err(|e| e.to_string())?;
+    if kind == "ResizeWatchdog" {
+        (api.begin_resize)(1);
+        (api.offer_viewport)(1, 800, 450);
+        // Wait for a load-triggered watchdog to expire while the gesture is held.
+        thread::sleep(Duration::from_secs(8));
+        let held = api.snapshot(1);
+        if held.frames != 0 || held.path != 1 {
+            return Err("Fallback occurred before resize settlement".into());
+        }
+        (api.end_resize)(1, 1920, 1080, 0);
+        wait("settled viewport watchdog switched to pixel paint", || {
+            let state = api.snapshot(1);
+            state.frames > 0 && state.path == 2
+        })?;
+    }
     wait_for_start("first moving local frame", || api.snapshot(1).frames >= 3).map_err(|why| {
         let state = api.snapshot(1);
         format!(

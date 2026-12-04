@@ -76,8 +76,10 @@ struct Page : std::enable_shared_from_this<Page> {
   ComPtr<ICoreWebView2> web;
   event_token frame_token{};
   std::vector<uint8_t> pixels;
+  SnapshotScale snapshot_scale = SnapshotScale::unknown;
 #ifdef URL2SPOUT_VERIFY
   bool injected = false;
+  ComPtr<IStream> verification_wide_png;
 #endif
   Page(uint64_t key, const Options &o)
       : name(o.name), gpu(std::make_unique<Graphics>(name)), id(key),
@@ -335,8 +337,33 @@ struct Page : std::enable_shared_from_this<Page> {
                   return S_OK;
                 try {
                   check_hresult(result);
-                  decode_snapshot(imaging.Get(), stream.Get(), self->w, self->h,
-                                  self->pixels);
+                  auto png = stream;
+#ifdef URL2SPOUT_VERIFY
+                  bool stale_test =
+                      GetEnvironmentVariableW(L"URL2SPOUT_TEST_STALE_PNG",
+                                              nullptr, 0) != 0;
+                  bool substituted = stale_test && self->w == 500 &&
+                                     self->verification_wide_png;
+                  if (substituted)
+                    png.Swap(self->verification_wide_png);
+                  if (substituted)
+                    self->verification_wide_png.Reset();
+#endif
+                  if (!decode_snapshot(imaging.Get(), png.Get(), self->w,
+                                       self->h, self->scale,
+                                       GetDpiForWindow(host),
+                                       self->snapshot_scale, self->pixels)) {
+#ifdef URL2SPOUT_VERIFY
+                    if (substituted)
+                      std::ofstream(profile / "discarded-wide-png")
+                          << "800x450";
+#endif
+                    return S_OK;
+                  }
+#ifdef URL2SPOUT_VERIFY
+                  if (stale_test && self->w == 800)
+                    self->verification_wide_png = png;
+#endif
                   self->gpu->pixels(self->pixels.data(), self->w, self->h);
                   self->pending = true;
                   self->publish();
