@@ -180,6 +180,99 @@ fn corrupted_pose_preserves_the_other_pose_and_source() {
 }
 
 #[test]
+fn oversized_number_resets_one_pose_and_keeps_healthy_records_after_flush() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = WorkspaceKey::for_path(&dir.path().join("main.url2spout")).unwrap();
+    let other = WorkspaceKey::for_path(&dir.path().join("other.url2spout")).unwrap();
+    let mut state = WorkspaceState::load(dir.path()).unwrap();
+    let damaged = ViewPair {
+        browser: ViewPose {
+            zoom_over_fit: 9876.0,
+            ..pose_pair().browser
+        },
+        ..pose_pair()
+    };
+    state.set_views(&key, "damaged", damaged);
+    state.set_views(&key, "healthy", pose_pair());
+    state.set_views(&other, "peer", pose_pair());
+    state.flush().unwrap();
+
+    let file = dir.path().join("workspace-views.json");
+    let text = fs::read_to_string(&file).unwrap();
+    let oversized = text.replace("9876.0", "1e400");
+    assert_ne!(oversized, text);
+    fs::write(&file, oversized).unwrap();
+
+    let expected = ViewPair {
+        browser: ViewPose::default(),
+        ..pose_pair()
+    };
+    let mut reopened = WorkspaceState::load(dir.path()).unwrap();
+    assert_eq!(reopened.views(&key, "damaged"), expected);
+    assert_eq!(reopened.views(&key, "healthy"), pose_pair());
+    assert_eq!(reopened.views(&other, "peer"), pose_pair());
+    reopened.set_views(&key, "new", pose_pair());
+    reopened.flush().unwrap();
+
+    let reopened = WorkspaceState::load(dir.path()).unwrap();
+    assert_eq!(reopened.views(&key, "damaged"), expected);
+    assert_eq!(reopened.views(&key, "healthy"), pose_pair());
+    assert_eq!(reopened.views(&other, "peer"), pose_pair());
+    assert_eq!(reopened.views(&key, "new"), pose_pair());
+}
+
+#[test]
+fn unreadable_views_allow_session_recovery_and_pending_edits_merge_after_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("workspace-views.json");
+    let blocked_file = dir.path().join("saved-views.json");
+    let recent = dir.path().join("main.url2spout");
+    let key = WorkspaceKey::for_path(&recent).unwrap();
+    let copy = WorkspaceKey::for_path(&dir.path().join("copy.url2spout")).unwrap();
+    let mut state = WorkspaceState::load(dir.path()).unwrap();
+    state.set_last_project(&recent).unwrap();
+    state.set_last_running(&key, vec!["saved".into()]);
+    state.set_views(&key, "saved", pose_pair());
+    state.set_views(&key, "reset", pose_pair());
+    state.flush().unwrap();
+    let original = fs::read(&file).unwrap();
+    fs::rename(&file, &blocked_file).unwrap();
+    fs::create_dir(&file).unwrap();
+
+    let mut reopened = WorkspaceState::load(dir.path()).unwrap();
+    assert_eq!(reopened.last_project(), Some(recent.as_path()));
+    assert_eq!(reopened.last_running(&key), &["saved"]);
+    assert!(reopened.next_flush().is_some());
+    assert!(reopened
+        .flush()
+        .unwrap_err()
+        .contains("workspace-views.json"));
+    reopened.set_views(&key, "new", pose_pair());
+    reopened.set_views(&key, "reset", ViewPair::default());
+    reopened.copy_workspace(&key, &copy);
+    assert!(reopened.flush().is_err());
+    assert!(file.is_dir());
+    assert_eq!(fs::read(&blocked_file).unwrap(), original);
+    assert_eq!(reopened.views(&key, "new"), pose_pair());
+
+    fs::remove_dir(&file).unwrap();
+    let malformed = b"{\n";
+    fs::write(&file, malformed).unwrap();
+    assert!(reopened.flush().is_err());
+    assert_eq!(fs::read(&file).unwrap(), malformed);
+    fs::remove_file(&file).unwrap();
+    fs::rename(&blocked_file, &file).unwrap();
+    reopened.flush().unwrap();
+    assert_eq!(reopened.next_flush(), None);
+    let reopened = WorkspaceState::load(dir.path()).unwrap();
+    for workspace in [&key, &copy] {
+        assert_eq!(reopened.views(workspace, "saved"), pose_pair());
+        assert_eq!(reopened.views(workspace, "new"), pose_pair());
+        assert_eq!(reopened.views(workspace, "reset"), ViewPair::default());
+    }
+}
+
+#[test]
 fn flush_coalesces_views_and_retries_pending_changes_after_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let view_file = dir.path().join("workspace-views.json");

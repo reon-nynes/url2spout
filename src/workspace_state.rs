@@ -3,7 +3,7 @@ use crate::{
     language::Language,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::value::RawValue;
 use std::{
     collections::BTreeMap,
     fs,
@@ -138,10 +138,17 @@ struct SessionToWrite<'a> {
 }
 
 type WorkspaceViews = BTreeMap<String, ViewPair>;
+type ViewRecords = BTreeMap<WorkspaceKey, WorkspaceViews>;
+
+enum PendingViewUpdate {
+    Set(WorkspaceKey, String, ViewPair),
+    Copy(WorkspaceKey, WorkspaceKey),
+}
 
 pub struct WorkspaceState {
     profile: PathBuf,
-    views: BTreeMap<WorkspaceKey, WorkspaceViews>,
+    views: ViewRecords,
+    pending_view_updates: Option<Vec<PendingViewUpdate>>,
     preferences: AppPreferences,
     last_project: Option<PathBuf>,
     last_running: BTreeMap<WorkspaceKey, Vec<String>>,
@@ -153,10 +160,14 @@ pub struct WorkspaceState {
 impl WorkspaceState {
     pub fn load(profile: &Path) -> Result<Self, String> {
         let profile = std::path::absolute(profile).map_err(|error| error.to_string())?;
-        let views_file = profile.join(VIEWS_FILE);
-        let views = match read_optional(&views_file)? {
-            Some(bytes) => read_views(&bytes),
-            None => BTreeMap::new(),
+        let (views, pending_view_updates, next_flush) = match read_views(&profile.join(VIEWS_FILE))
+        {
+            Ok(views) => (views, None, None),
+            Err(_) => (
+                BTreeMap::new(),
+                Some(Vec::new()),
+                Some(Instant::now() + FLUSH_DELAY),
+            ),
         };
         let session_file = profile.join(SESSION_FILE);
         let session: StoredSession = match read_optional(&session_file)? {
@@ -173,6 +184,7 @@ impl WorkspaceState {
         Ok(Self {
             profile,
             views,
+            pending_view_updates,
             preferences,
             last_project: session.last_project,
             last_running: session
@@ -182,7 +194,7 @@ impl WorkspaceState {
                 .collect(),
             views_changed: false,
             session_changed: false,
-            next_flush: None,
+            next_flush,
         })
     }
 
@@ -199,6 +211,25 @@ impl WorkspaceState {
             browser: valid_pose(pair.browser),
             stream: valid_pose(pair.stream),
         };
+        if let Some(updates) = &mut self.pending_view_updates {
+            // Keep the explicit edit since the original pose is unavailable.
+            match updates.last_mut() {
+                Some(PendingViewUpdate::Set(last_key, last_source, last_pair))
+                    if last_key == key && last_source == source_key =>
+                {
+                    *last_pair = pair;
+                }
+                _ => updates.push(PendingViewUpdate::Set(
+                    key.clone(),
+                    source_key.to_owned(),
+                    pair,
+                )),
+            }
+        }
+        self.store_views(key, source_key, pair);
+    }
+
+    fn store_views(&mut self, key: &WorkspaceKey, source_key: &str, pair: ViewPair) {
         if self.views(key, source_key) == pair {
             return;
         }
@@ -262,6 +293,17 @@ impl WorkspaceState {
 
     /// Call after Save or Save As finishes writing the project to its new path.
     pub fn copy_workspace(&mut self, from: &WorkspaceKey, to: &WorkspaceKey) {
+        if from == to {
+            return;
+        }
+        if let Some(updates) = &mut self.pending_view_updates {
+            updates.push(PendingViewUpdate::Copy(from.clone(), to.clone()));
+        }
+        self.copy_views(from, to);
+        self.set_last_running(to, self.last_running(from).to_vec());
+    }
+
+    fn copy_views(&mut self, from: &WorkspaceKey, to: &WorkspaceKey) {
         let views = self.views.get(from);
         if views != self.views.get(to) {
             match views.cloned() {
@@ -277,7 +319,6 @@ impl WorkspaceState {
                 self.schedule_flush();
             }
         }
-        self.set_last_running(to, self.last_running(from).to_vec());
     }
 
     /// A caller can request a wakeup at this deadline and call flush when due.
@@ -287,11 +328,7 @@ impl WorkspaceState {
     }
 
     pub fn flush(&mut self) -> Result<(), String> {
-        let views = if self.views_changed {
-            write_state(&self.profile.join(VIEWS_FILE), &named_records(&self.views))
-        } else {
-            Ok(())
-        };
+        let views = self.flush_views();
         let session = if self.session_changed {
             write_state(
                 &self.profile.join(SESSION_FILE),
@@ -304,7 +341,6 @@ impl WorkspaceState {
         } else {
             Ok(())
         };
-        self.views_changed = views.is_err();
         self.session_changed = session.is_err();
         self.next_flush = None;
 
@@ -318,6 +354,26 @@ impl WorkspaceState {
             self.schedule_flush();
             Err(errors.join("\n"))
         }
+    }
+
+    fn flush_views(&mut self) -> Result<(), String> {
+        let file = self.profile.join(VIEWS_FILE);
+        if self.pending_view_updates.is_some() {
+            self.views = read_views(&file)?;
+            for update in self.pending_view_updates.take().unwrap_or_default() {
+                match update {
+                    PendingViewUpdate::Set(key, source, pair) => {
+                        self.store_views(&key, &source, pair);
+                    }
+                    PendingViewUpdate::Copy(from, to) => self.copy_views(&from, &to),
+                }
+            }
+        }
+        if self.views_changed {
+            write_state(&file, &named_records(&self.views))?;
+            self.views_changed = false;
+        }
+        Ok(())
     }
 
     fn schedule_flush(&mut self) {
@@ -352,33 +408,44 @@ fn valid_pose(pose: ViewPose) -> ViewPose {
     }
 }
 
-fn read_views(bytes: &[u8]) -> BTreeMap<WorkspaceKey, WorkspaceViews> {
-    let workspaces: BTreeMap<PathBuf, Value> = serde_json::from_slice(bytes).unwrap_or_default();
-    workspaces
+fn read_views(file: &Path) -> Result<ViewRecords, String> {
+    #[derive(Deserialize)]
+    struct StoredPair<'a> {
+        #[serde(borrow)]
+        browser: Option<&'a RawValue>,
+        #[serde(borrow)]
+        stream: Option<&'a RawValue>,
+    }
+
+    let Some(bytes) = read_optional(file)? else {
+        return Ok(BTreeMap::new());
+    };
+    // Defer number conversion until each pose is parsed on its own.
+    let workspaces: BTreeMap<PathBuf, &RawValue> =
+        serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", file.display()))?;
+    Ok(workspaces
         .into_iter()
         .filter_map(|(path, value)| {
-            let Value::Object(sources) = value else {
-                return None;
-            };
+            let sources: BTreeMap<String, &RawValue> = serde_json::from_str(value.get()).ok()?;
             let views = sources
                 .into_iter()
-                .map(|(source, pair)| {
-                    let read_pose = |name| {
-                        pair.get(name)
-                            .and_then(|pose| ViewPose::deserialize(pose).ok())
+                .filter_map(|(source, pair)| {
+                    let pair: StoredPair<'_> = serde_json::from_str(pair.get()).ok()?;
+                    let read_pose = |pose: Option<&RawValue>| {
+                        pose.and_then(|pose| serde_json::from_str(pose.get()).ok())
                             .map(valid_pose)
                             .unwrap_or_default()
                     };
-                    (
+                    Some((
                         source,
                         ViewPair {
-                            browser: read_pose("browser"),
-                            stream: read_pose("stream"),
+                            browser: read_pose(pair.browser),
+                            stream: read_pose(pair.stream),
                         },
-                    )
+                    ))
                 })
                 .collect();
             Some((WorkspaceKey(WorkspaceIdentity::Named(path)), views))
         })
-        .collect()
+        .collect())
 }
