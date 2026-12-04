@@ -184,6 +184,37 @@ int main(int argc, char **argv) {
   receiver.SetReceiverName(argv[1]);
   if (!receiver.OpenDirectX11())
     return 3;
+  if (argc == 3 && std::string(argv[2]).starts_with("dual-")) {
+    const std::string phase = argv[2];
+    bool square = phase == "dual-square" || phase == "dual-resumed";
+    unsigned w = square ? 1080 : 640, h = square ? 1080 : 480;
+    std::vector<unsigned char> image(w * h * 4);
+    auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < end) {
+      if (receiver.ReceiveImage(image.data(), w, h, false, false) &&
+          !receiver.IsUpdated() && receiver.GetSenderWidth() == w &&
+          receiver.GetSenderHeight() == h) {
+        auto sample = [&](unsigned x, unsigned y, int r, int g, int b, int a) {
+          auto *p = &image[4 * (y * w + x)];
+          return abs(p[0] - b) <= 1 && abs(p[1] - g) <= 1 &&
+                 abs(p[2] - r) <= 1 && abs(p[3] - a) <= 1;
+        };
+        bool cyan = phase == "dual-resumed";
+        if (sample(w / 10, h / 10, cyan ? 0 : 255, cyan ? 255 : 0,
+                   cyan ? 255 : 0, 255) &&
+            sample(w * 9 / 10, h / 10, 0, 255, 0, 255) &&
+            sample(w / 10, h * 9 / 10, 0, 0, 255, 255) &&
+            sample(w * 9 / 10, h * 9 / 10, 128, 128, 0, 128) &&
+            sample(w / 2, h / 2, 0, 0, 0, 0))
+          return 0;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    std::fprintf(
+        stderr, "%s expected %ux%u full static frame, received %ux%u\n",
+        argv[2], w, h, receiver.GetSenderWidth(), receiver.GetSenderHeight());
+    return 43;
+  }
   if (argc == 3 && std::string(argv[2]) == "panel") {
     // Keep a single named subscriber connected for the entire desktop test.
     const std::filesystem::path dir(std::getenv("URL2SPOUT_PROFILE"));

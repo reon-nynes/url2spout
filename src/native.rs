@@ -1,12 +1,30 @@
-use crate::source::Source;
+use crate::{output_geometry::OutputView, source::Source};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OutputSizes {
+    pub browser_w: u32,
+    pub browser_h: u32,
+    pub stream_w: u32,
+    pub stream_h: u32,
+}
+impl From<&Source> for OutputSizes {
+    fn from(s: &Source) -> Self {
+        Self {
+            browser_w: s.canvas.width,
+            browser_h: s.canvas.height,
+            stream_w: s.stream_size.width,
+            stream_h: s.stream_size.height,
+        }
+    }
+}
 use std::ffi::{c_char, CStr, CString};
 #[repr(C)]
 pub(crate) struct Options {
     url: *const c_char,
     name: *const c_char,
     style_script: *const c_char,
-    width: u32,
-    height: u32,
+    sizes: OutputSizes,
     fps: u32,
     scale: f32,
     pixel: i32,
@@ -15,6 +33,7 @@ pub(crate) struct Options {
 #[repr(C)]
 pub struct Stats {
     pub frames: u64,
+    pub browser_frames: u64,
     pub path: i32,
     pub failed: i32,
     name: [c_char; 256],
@@ -24,6 +43,7 @@ impl Default for Stats {
     fn default() -> Self {
         Self {
             frames: 0,
+            browser_frames: 0,
             path: 0,
             failed: 0,
             name: [0; 256],
@@ -49,13 +69,20 @@ pub struct PreviewRect(pub i32, pub i32, pub i32, pub i32);
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 pub struct PreviewPlacement {
+    pub view: OutputView,
     pub panel: PreviewRect,
     pub clip: PreviewRect,
     pub pixels_per_point: f32,
 }
 impl PreviewPlacement {
-    pub fn new(panel: PreviewRect, clip: PreviewRect, pixels_per_point: f32) -> Self {
+    pub fn new(
+        view: OutputView,
+        panel: PreviewRect,
+        clip: PreviewRect,
+        pixels_per_point: f32,
+    ) -> Self {
         Self {
+            view,
             panel,
             clip,
             pixels_per_point,
@@ -69,14 +96,14 @@ pub struct Api {
     pub pause: extern "C" fn(u64, i32),
     pub reload: extern "C" fn(u64),
     style: extern "C" fn(u64, *const c_char),
-    pub resize: extern "C" fn(u64, u32, u32, u32, f32),
+    pub resize: extern "C" fn(u64, OutputSizes, u32, f32),
     stats: extern "C" fn(u64, *mut Stats),
-    preview: extern "C" fn(u64, u32, u32, *mut u8) -> i32,
+    preview: extern "C" fn(u64, OutputView, u32, u32, *mut u8) -> i32,
     pub clear_cache: extern "C" fn() -> i32,
     navigate_page: extern "C" fn(u64, *const c_char) -> i32,
     pub begin_resize: extern "C" fn(u64),
     pub offer_viewport: extern "C" fn(u64, u32, u32),
-    pub end_resize: extern "C" fn(u64, u32, u32, i32),
+    pub end_resize: extern "C" fn(u64, OutputSizes, i32),
     pub place_preview: extern "C" fn(u64, isize, PreviewPlacement) -> i32,
     pub detach_preview: extern "C" fn(u64),
     pub move_preview: extern "C" fn(u64, PreviewPlacement) -> i32,
@@ -93,8 +120,7 @@ impl Api {
             url: url.as_ptr(),
             name: name.as_ptr(),
             style_script: style.as_ptr(),
-            width: c.width,
-            height: c.height,
+            sizes: s.into(),
             fps: c.fps,
             scale: c.scale,
             pixel: pixel.into(),
@@ -124,26 +150,26 @@ impl Api {
         let css = CString::new(s.style_script(transparent)).unwrap();
         (self.style)(s.id, css.as_ptr());
     }
-    pub fn thumbnail(&self, id: u64, w: u32, h: u32) -> Option<Vec<u8>> {
+    pub fn thumbnail(&self, id: u64, view: OutputView, w: u32, h: u32) -> Option<Vec<u8>> {
         let mut bytes = vec![0; (w * h * 4) as usize];
-        ((self.preview)(id, w, h, bytes.as_mut_ptr()) != 0).then_some(bytes)
+        ((self.preview)(id, view, w, h, bytes.as_mut_ptr()) != 0).then_some(bytes)
     }
 }
 
 #[cfg(test)]
 pub(crate) mod test_backend {
-    use super::{Api, Options, PreviewPlacement, Stats};
+    use super::{Api, Options, OutputSizes, OutputView, PreviewPlacement, Stats};
     use std::{cell::RefCell, ffi::c_char};
 
     #[derive(Debug, PartialEq)]
     pub(crate) enum Event {
         Begin(u64),
         Offer(u64, u32, u32),
-        End(u64, u32, u32, i32),
+        End(u64, OutputSizes, i32),
         Open(u64),
         Close(u64),
         Navigate(u64, String),
-        Resize(u64, u32, u32),
+        Resize(u64, OutputSizes),
     }
 
     thread_local! {
@@ -159,8 +185,8 @@ pub(crate) mod test_backend {
         EVENTS.with_borrow_mut(|events| events.push(Event::Close(id)));
     }
 
-    extern "C" fn resize(id: u64, width: u32, height: u32, _: u32, _: f32) {
-        EVENTS.with_borrow_mut(|events| events.push(Event::Resize(id, width, height)));
+    extern "C" fn resize(id: u64, sizes: OutputSizes, _: u32, _: f32) {
+        EVENTS.with_borrow_mut(|events| events.push(Event::Resize(id, sizes)));
     }
 
     pub(crate) static API: Api = Api {
@@ -193,8 +219,8 @@ pub(crate) mod test_backend {
     extern "C" fn offer_viewport(id: u64, w: u32, h: u32) {
         EVENTS.with_borrow_mut(|e| e.push(Event::Offer(id, w, h)));
     }
-    extern "C" fn end_resize(id: u64, w: u32, h: u32, c: i32) {
-        EVENTS.with_borrow_mut(|e| e.push(Event::End(id, w, h, c)));
+    extern "C" fn end_resize(id: u64, sizes: OutputSizes, c: i32) {
+        EVENTS.with_borrow_mut(|e| e.push(Event::End(id, sizes, c)));
     }
     extern "C" fn no_pause(_: u64, _: i32) {}
     extern "C" fn no_reload(_: u64) {}
@@ -207,7 +233,7 @@ pub(crate) mod test_backend {
         0
     }
     extern "C" fn noop_detach(_: u64) {}
-    extern "C" fn no_preview(_: u64, _: u32, _: u32, _: *mut u8) -> i32 {
+    extern "C" fn no_preview(_: u64, _: OutputView, _: u32, _: u32, _: *mut u8) -> i32 {
         0
     }
     extern "C" fn no_clear() -> i32 {

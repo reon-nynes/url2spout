@@ -13,9 +13,10 @@ impl Size {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
 pub enum OutputView {
-    Browser,
-    Stream,
+    Browser = 0,
+    Stream = 1,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

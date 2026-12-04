@@ -70,8 +70,8 @@ impl Runtime {
                 self.api.navigate(new)?;
             }
             let c = new.canvas;
-            if c != old.canvas {
-                (self.api.resize)(new.id, c.width, c.height, c.fps, c.scale);
+            if c != old.canvas || new.stream_size != old.stream_size {
+                (self.api.resize)(new.id, new.into(), c.fps, c.scale);
             }
             if old.css != new.css {
                 self.api.css(new, transparent);

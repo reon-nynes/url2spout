@@ -4,7 +4,7 @@
 struct ID3D11Device;
 struct ID3D11Texture2D;
 
-// All operations run on CEF's UI thread, which also owns the frame texture.
+// All operations run on the browser thread that owns the frame texture.
 class PreviewSurface {
   struct State;
   std::unique_ptr<State> state;

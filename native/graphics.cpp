@@ -23,6 +23,7 @@ void Graphics::use_device(ID3D11Device *selected) {
   completed.Reset();
   frame.Reset();
   output.Reset();
+  published.Reset();
   thumbnail.Reset();
   staging.Reset();
   vertex.Reset();
@@ -212,14 +213,25 @@ bool Graphics::publish(unsigned w, unsigned h) {
     scale(frame.Get(), output.Get());
     result = output.Get();
   }
-  return sender.try_send(result);
+  if (!sender.try_send(result))
+    return false;
+  // A failed send or a new browser paint must never mutate the stream preview.
+  // For a scaled publication retain the rendered texture and recycle the old
+  // one.
+  if (result == output.Get()) {
+    published.Swap(output);
+  } else {
+    texture(published, w, h, desc.Format);
+    context->CopyResource(published.Get(), result);
+  }
+  return true;
 }
-int Graphics::preview(unsigned w, unsigned h, uint8_t *rgba) {
-  auto *published = sender.published_texture();
-  if (!published || !w || !h || w > 1024 || h > 1024)
+int Graphics::preview(OutputView view, unsigned w, unsigned h, uint8_t *rgba) {
+  auto *source = preview_frame(view);
+  if (!source || !w || !h || w > 1024 || h > 1024)
     return 0;
   texture(thumbnail, w, h, DXGI_FORMAT_B8G8R8A8_UNORM);
-  scale(published, thumbnail.Get());
+  scale(source, thumbnail.Get());
   texture(staging, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, true);
   context->CopyResource(staging.Get(), thumbnail.Get());
   D3D11_MAPPED_SUBRESOURCE map{};

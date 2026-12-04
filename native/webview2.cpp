@@ -1,9 +1,10 @@
 #include "bridge.h"
+#include "desktop_preview.h"
 #include "graphics.h"
 #include "snapshot.h"
+#include "texture_preview.h"
 #include "viewport_offers.h"
 #include <DispatcherQueue.h>
-#include "desktop_preview.h"
 #include <WebView2.h>
 #include <chrono>
 #include <filesystem>
@@ -14,9 +15,9 @@
 #include <memory>
 #include <thread>
 #include <windows.graphics.directx.direct3d11.interop.h>
-#include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <winrt/Windows.System.h>
@@ -62,7 +63,9 @@ struct Page : std::enable_shared_from_this<Page> {
   const uint64_t id;
   uint64_t generation = 0, frames = 0, revision = 0;
   unsigned w, h, fps, retries = 0;
-  unsigned committed_w = w, committed_h = h;
+  OutputSizes committed;
+  bool offered = false;
+  uint64_t browser_frames = 0;
   bool holding = false;
   double scale;
   std::wstring url, js;
@@ -79,6 +82,9 @@ struct Page : std::enable_shared_from_this<Page> {
   ContainerVisual visual{nullptr};
   CompositionVisualSurface display_surface{nullptr};
   DesktopPreview display;
+  PreviewSurface stream_display;
+  intptr_t display_hwnd = 0;
+  OutputView selected = OutputView::Browser;
   Direct3D11CaptureFramePool pool{nullptr};
   GraphicsCaptureSession session{nullptr};
   Direct3D11::IDirect3DDevice device{nullptr};
@@ -94,9 +100,9 @@ struct Page : std::enable_shared_from_this<Page> {
 #endif
   Page(uint64_t key, const Options &o)
       : name(o.name), gpu(std::make_unique<Graphics>(name)), id(key),
-        w(o.width), h(o.height), fps(o.fps), scale(o.scale),
-        url(to_hstring(o.url)), js(to_hstring(o.style_script)),
-        pixel(o.pixel != 0) {}
+        w(o.sizes.browser_w), h(o.sizes.browser_h), fps(o.fps),
+        committed(o.sizes), scale(o.scale), url(to_hstring(o.url)),
+        js(to_hstring(o.style_script)), pixel(o.pixel != 0) {}
   void open() {
     auto weak = weak_from_this();
     check_hresult(environment->CreateCoreWebView2CompositionController(
@@ -238,7 +244,7 @@ struct Page : std::enable_shared_from_this<Page> {
     deadline = {};
   }
   void start_capture() {
-    if (holding || awaiting_initial_paint)
+    if ((holding && offered && display.attached()) || awaiting_initial_paint)
       return;
     have_capture = false;
     capture_start = Clock::now();
@@ -308,14 +314,13 @@ struct Page : std::enable_shared_from_this<Page> {
     check_hresult(sized->put_RasterizationScale(scale));
     check_hresult(controller->put_Bounds({0, 0, LONG(w), LONG(h)}));
   }
-  void resize(unsigned width, unsigned height, unsigned rate, double dpr) {
+  void viewport(unsigned width, unsigned height) {
     ++revision;
     needs_paint_fence = true;
     fence_inflight = false;
-    committed_w = w = width;
-    committed_h = h = height;
-    fps = rate;
-    scale = dpr;
+    w = width;
+    h = height;
+    have_capture = false;
     pending = false;
     if (!controller)
       return;
@@ -324,13 +329,33 @@ struct Page : std::enable_shared_from_this<Page> {
     if (gpu)
       start_capture();
   }
+  void resize(OutputSizes sizes, unsigned rate, double dpr,
+              bool settle = false) {
+    bool layout =
+        settle || w != sizes.browser_w || h != sizes.browser_h || scale != dpr;
+    bool stream = committed.stream_w != sizes.stream_w ||
+                  committed.stream_h != sizes.stream_h;
+    committed = sizes;
+    if (fps != rate) {
+      fps = rate;
+      if (session)
+        interval();
+    }
+    scale = dpr;
+    if (layout)
+      viewport(sizes.browser_w, sizes.browser_h);
+    else if (stream && have_capture)
+      pending = true;
+    publish();
+  }
   void publish() {
     auto now = Clock::now();
-    if (!document_started || holding || awaiting_initial_paint || (paused && published_document) ||
-        !pending || now < deadline)
+    if (!gpu || !document_started || holding || awaiting_initial_paint ||
+        (paused && published_document) || !pending || now < deadline)
       return;
-    if (gpu->publish(w, h)) {
+    if (gpu->publish(committed.stream_w, committed.stream_h)) {
       ++frames;
+      stream_display.present(gpu->preview_frame(OutputView::Stream));
       published_document |= loaded;
       pending = false;
       const auto period = std::chrono::nanoseconds(1000000000 / fps);
@@ -351,7 +376,12 @@ struct Page : std::enable_shared_from_this<Page> {
                               IDirect3DDxgiInterfaceAccess>();
     ComPtr<ID3D11Texture2D> texture;
     check_hresult(access->GetInterface(IID_PPV_ARGS(&texture)));
+#ifdef URL2SPOUT_VERIFY
+    if (GetEnvironmentVariableW(L"URL2SPOUT_TEST_HOLD_CAPTURES", nullptr, 0))
+      return;
+#endif
     gpu->capture(texture.Get());
+    ++browser_frames;
     pending = true;
     have_capture = true;
     publish();
@@ -503,7 +533,14 @@ struct Page : std::enable_shared_from_this<Page> {
                   if (stale_test && self->w == 800)
                     self->verification_wide_png = png;
 #endif
+#ifdef URL2SPOUT_VERIFY
+                  if (GetEnvironmentVariableW(L"URL2SPOUT_TEST_HOLD_CAPTURES",
+                                              nullptr, 0))
+                    return S_OK;
+#endif
                   self->gpu->pixels(self->pixels.data(), self->w, self->h);
+                  ++self->browser_frames;
+                  self->have_capture = true;
                   self->pending = true;
                   self->publish();
                 } catch (...) {
@@ -524,6 +561,7 @@ struct Page : std::enable_shared_from_this<Page> {
     // needs_paint_fence so the recreated device waits for a fresh reply.
     fence_inflight = false;
     stop_capture();
+    have_capture = false;
     gpu.reset();
     recovering = true;
     retry_at = Clock::now() + 500ms;
@@ -541,7 +579,7 @@ struct Page : std::enable_shared_from_this<Page> {
   }
   Clock::time_point next_device_check{};
   void tick() {
-    if (holding)
+    if (holding && offered && display.attached())
       return;
     auto now = Clock::now();
     if (recovering) {
@@ -588,6 +626,10 @@ struct Page : std::enable_shared_from_this<Page> {
         wait_for_paint();
       return;
     }
+    // A direct browser visual can reflow during a hold without a capture pool.
+    // If it detaches, restart capture for the browser thumbnail at this viewport.
+    if (holding && offered && !pixel && !pool)
+      start_capture();
     if (!pixel && !have_capture && now - capture_start > 3s)
       fallback();
     if (pixel && !snapshot_inflight && now >= next_snapshot) {
@@ -600,9 +642,40 @@ struct Page : std::enable_shared_from_this<Page> {
     }
     publish();
   }
-  void close() {
+  void detach_display() {
+    stream_display.detach();
     display.detach();
     display_surface = nullptr;
+    display_hwnd = 0;
+  }
+  bool place_display(intptr_t hwnd, Api::Placement placement) {
+    if (!hwnd || !visual || !gpu)
+      return false;
+    detach_display();
+    selected = placement.view;
+    try {
+      if (selected == OutputView::Stream) {
+        if (!stream_display.attach(hwnd, placement, gpu->capture_device(),
+                                   gpu->preview_frame(selected)))
+          return false;
+      } else {
+        auto surface = compositor.CreateVisualSurface();
+        surface.SourceVisual(visual);
+        surface.SourceSize(visual.Size());
+        display.attach(compositor, reinterpret_cast<HWND>(hwnd), surface);
+        display_surface = surface;
+        display.place(placement.panel, placement.clip,
+                      placement.pixels_per_point);
+      }
+      display_hwnd = hwnd;
+      return true;
+    } catch (...) {
+      detach_display();
+      return false;
+    }
+  }
+  void close() {
+    detach_display();
     stopped = true;
     ++revision;
     stop_capture();
@@ -613,6 +686,7 @@ struct Page : std::enable_shared_from_this<Page> {
   void info(Stats &s) {
     s = {};
     s.frames = frames;
+    s.browser_frames = browser_frames;
     s.path = pixel ? 2 : 1;
     s.failed = failed || recovering;
     strncpy_s(s.name, gpu ? gpu->registered_name().c_str() : name.c_str(),
@@ -644,10 +718,16 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
       }
 #endif
       auto page = pages.find(w);
-      if (page != pages.end() && page->second->display.attached())
+      if (page != pages.end() && page->second->display_hwnd)
         try {
-          page->second->display.place(placement->panel, placement->clip,
-                                      placement->pixels_per_point);
+          auto &p = *page->second;
+          if (placement->view != p.selected)
+            p.place_display(p.display_hwnd, *placement);
+          else if (p.selected == OutputView::Stream)
+            p.stream_display.place(*placement);
+          else
+            p.display.place(placement->panel, placement->clip,
+                            placement->pixels_per_point);
         } catch (const hresult_error &error) {
           // Keep the last successfully presented rectangle. Presentation failures
           // must not tear down the independent capture session.
@@ -811,8 +891,7 @@ void begin_resize(uint64_t id) {
     if (p.holding)
       return;
     p.holding = true;
-    ++p.revision;
-    p.stop_capture();
+    p.offered = false;
   });
 }
 void offer_viewport(uint64_t id, unsigned w, unsigned h) {
@@ -824,11 +903,9 @@ void offer_viewport(uint64_t id, unsigned w, unsigned h) {
     if (!size || it == pages.end() || !it->second->holding)
       return;
     auto &p = *it->second;
-    p.w = size->first;
-    p.h = size->second;
+    p.offered = true;
     try {
-      if (p.controller)
-        p.set_bounds();
+      p.viewport(size->first, size->second);
     } catch (...) {
       p.handle_failure(problem());
     }
@@ -839,29 +916,29 @@ void offer_viewport(uint64_t id, unsigned w, unsigned h) {
     offers.take(id);
   }
 }
-void end_resize(uint64_t id, unsigned w, unsigned h, int commit) {
+void end_resize(uint64_t id, OutputSizes sizes, int commit) {
   offers.take(id);
   with_page(id, [=](Page &p) {
     if (!p.holding)
       return;
     p.holding = false;
-    p.resize(commit ? w : p.committed_w, commit ? h : p.committed_h, p.fps,
-             p.scale);
+    p.resize(commit ? sizes : p.committed, p.fps, p.scale, p.offered);
+    p.offered = false;
   });
 }
-void resize_page(uint64_t id, unsigned w, unsigned h, unsigned fps,
-                 float scale) {
-  with_page(id, [=](Page &p) { p.resize(w, h, fps, scale); });
+void resize_page(uint64_t id, OutputSizes sizes, unsigned fps, float scale) {
+  with_page(id, [=](Page &p) { p.resize(sizes, fps, scale); });
 }
 void stats(uint64_t id, Stats *out) {
   *out = {};
   with_page(id, [&](Page &p) { p.info(*out); });
 }
-int preview(uint64_t id, unsigned w, unsigned h, uint8_t *data) {
+int preview(uint64_t id, OutputView view, unsigned w, unsigned h,
+            uint8_t *data) {
   int result = 0;
   with_page(id, [&](Page &p) {
     if (p.gpu)
-      result = p.gpu->preview(w, h, data);
+      result = p.gpu->preview(view, w, h, data);
   });
   return result;
 }
@@ -871,26 +948,7 @@ int place_preview(uint64_t id, intptr_t hwnd, Api::Placement placement) {
   try {
     return on_sta([=] {
       auto p = pages.at(id);
-      if (!p->visual)
-        return 0;
-      try {
-        if (!p->display.attached()) {
-          auto surface = compositor.CreateVisualSurface();
-          surface.SourceVisual(p->visual);
-          surface.SourceSize(p->visual.Size());
-          p->display.attach(compositor, reinterpret_cast<HWND>(hwnd), surface);
-          p->display_surface = surface;
-        }
-        p->display.place(placement.panel, placement.clip,
-                         placement.pixels_per_point);
-        return 1;
-      } catch (...) {
-        // A presentation failure must leave the publisher and capture pool
-        // alone.
-        p->display.detach();
-        p->display_surface = nullptr;
-        return 0;
-      }
+      return p->place_display(hwnd, placement);
     });
   } catch (...) {
     return 0;
@@ -913,10 +971,7 @@ int move_preview(uint64_t id, Api::Placement placement) {
 }
 void detach_preview(uint64_t id) {
   placements.take(id);
-  with_page(id, [](Page &p) {
-    p.display.detach();
-    p.display_surface = nullptr;
-  });
+  with_page(id, [](Page &p) { p.detach_display(); });
 }
 using CacheResult = std::shared_ptr<std::promise<bool>>;
 HRESULT clear_disk_cache(ICoreWebView2 *web,
@@ -1060,7 +1115,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (!ui)
       throw_last_error();
     auto run = reinterpret_cast<int (*)(const Api *)>(
-        GetProcAddress(ui, "url2spout_run_v5"));
+        GetProcAddress(ui, "url2spout_run_v6"));
     if (!run)
       throw_last_error();
     std::promise<std::string> ready;

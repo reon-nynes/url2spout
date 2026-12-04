@@ -1,13 +1,18 @@
 #pragma once
 #include <cstdint>
+enum class OutputView : uint32_t { Browser = 0, Stream = 1 };
+struct OutputSizes {
+  uint32_t browser_w, browser_h, stream_w, stream_h;
+};
 struct Options {
   const char *url, *name, *style_script;
-  uint32_t width, height, fps;
+  OutputSizes sizes;
+  uint32_t fps;
   float scale;
   int pixel;
 };
 struct Stats {
-  uint64_t frames;
+  uint64_t frames, browser_frames;
   int path, failed;
   char name[256], error[512];
 };
@@ -21,15 +26,16 @@ struct Api {
   void (*pause)(uint64_t, int);
   void (*reload)(uint64_t);
   void (*style)(uint64_t, const char *);
-  void (*resize)(uint64_t, uint32_t, uint32_t, uint32_t, float);
+  void (*resize)(uint64_t, OutputSizes, uint32_t, float);
   void (*stats)(uint64_t, Stats *);
-  int (*preview)(uint64_t, uint32_t, uint32_t, uint8_t *);
+  int (*preview)(uint64_t, OutputView, uint32_t, uint32_t, uint8_t *);
   int (*clear_cache)();
   int (*navigate)(uint64_t, const char *);
   void (*begin_resize)(uint64_t);
   void (*offer_viewport)(uint64_t, uint32_t, uint32_t);
-  void (*end_resize)(uint64_t, uint32_t, uint32_t, int);
+  void (*end_resize)(uint64_t, OutputSizes, int);
   struct Placement {
+    OutputView view;
     PreviewRect panel, clip;
     float pixels_per_point;
   };

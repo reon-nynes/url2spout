@@ -133,7 +133,7 @@ struct App {
     transform: transform::Transform,
     preview: Option<egui::TextureHandle>,
     placed: Option<(u64, PreviewPlacement)>,
-    last_preview: Option<(u64, u64)>,
+    last_preview: Option<(u64, OutputView, u64)>,
     next_preview: Instant,
     next_stats: Instant,
     metrics: Option<std::fs::File>,
@@ -233,7 +233,9 @@ impl App {
         self.transform.cancel();
         if let Some(id) = self.resize_owner.take() {
             if self.runtime.active.contains_key(&id) {
-                (self.runtime.api.end_resize)(id, 0, 0, 0);
+                if let Some(s) = self.session.doc.sources.iter().find(|s| s.id == id) {
+                    (self.runtime.api.end_resize)(id, s.into(), 0);
+                }
             }
         }
     }
@@ -343,12 +345,7 @@ impl App {
             // A gesture changes dimensions only. Validate before releasing the hold.
             next.validate()?;
             self.resize_owner = None;
-            (self.runtime.api.end_resize)(
-                next.id,
-                next.canvas.width,
-                next.canvas.height,
-                (*current != next).into(),
-            );
+            (self.runtime.api.end_resize)(next.id, (&next).into(), (*current != next).into());
         }
         if *current == next {
             return Ok(());
@@ -834,18 +831,31 @@ impl App {
                         .interact(ui, s.id, area, [s.canvas.width, s.canvas.height]);
                 let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
                 let can_preview = self.can_preview(s.id, minimized);
+                let view = OutputView::Browser;
+                if self
+                    .last_preview
+                    .is_some_and(|(id, previous, _)| id != s.id || previous != view)
+                {
+                    self.preview = None;
+                    self.last_preview = None;
+                    self.next_preview = Instant::now();
+                }
                 let direct = if can_preview
                     && !self.history_modal(ctx)
                     && !ctx.memory(|m| m.any_popup_open())
                 {
                     let px = ctx.pixels_per_point();
                     let placement = PreviewPlacement::new(
+                        view,
                         physical_rect(rect, px),
                         physical_rect(area.intersect(ui.clip_rect()), px),
                         px,
                     );
                     if self.placed != Some((s.id, placement)) {
-                        let accepted = if self.placed.is_some_and(|(id, _)| id == s.id) {
+                        let accepted = if self
+                            .placed
+                            .is_some_and(|(id, old)| id == s.id && old.view == view)
+                        {
                             (self.runtime.api.move_preview)(s.id, placement) != 0
                         } else {
                             if let Some((old, _)) = self.placed.take() {
@@ -867,9 +877,13 @@ impl App {
                 };
                 if can_preview && !direct {
                     let a = active.unwrap();
-                    if Some((s.id, a.stats.frames)) != self.last_preview
+                    let serial = match view {
+                        OutputView::Browser => a.stats.browser_frames,
+                        OutputView::Stream => a.stats.frames,
+                    };
+                    if Some((s.id, view, serial)) != self.last_preview
                         && Instant::now() >= self.next_preview
-                        && a.stats.frames > 0
+                        && serial > 0
                     {
                         let scale = (640. / dims.x.max(dims.y)).min(1.);
                         let (w, h) = (
@@ -877,7 +891,7 @@ impl App {
                             (dims.y * scale).round().max(1.) as u32,
                         );
                         self.preview_reads += 1;
-                        if let Some(bytes) = self.runtime.api.thumbnail(s.id, w, h) {
+                        if let Some(bytes) = self.runtime.api.thumbnail(s.id, view, w, h) {
                             let img = egui::ColorImage::from_rgba_premultiplied(
                                 [w as usize, h as usize],
                                 &bytes,
@@ -891,7 +905,7 @@ impl App {
                                     egui::TextureOptions::LINEAR,
                                 ));
                             }
-                            self.last_preview = Some((s.id, a.stats.frames));
+                            self.last_preview = Some((s.id, view, serial));
                         }
                         self.next_preview = Instant::now() + Duration::from_millis(100);
                     }
@@ -1165,7 +1179,9 @@ impl eframe::App for App {
         } else {
             egui::Theme::Light
         });
-        if self.resize_owner.is_none() && Instant::now() >= self.next_stats {
+        if (self.resize_owner.is_none() || self.placed.is_none())
+            && Instant::now() >= self.next_stats
+        {
             self.runtime.refresh();
             if let Some(file) = &mut self.metrics {
                 use std::io::Write;
@@ -1340,6 +1356,14 @@ fn canvas(ui: &mut egui::Ui, c: &mut Canvas, l: Language) {
 #[cfg(test)]
 mod history_tests {
     use super::*;
+    fn linked(w: u32, h: u32) -> crate::native::OutputSizes {
+        crate::native::OutputSizes {
+            browser_w: w,
+            browser_h: h,
+            stream_w: w,
+            stream_h: h,
+        }
+    }
     use crate::{
         history::Direction::{Redo, Undo},
         native::test_backend::{Event, API, EVENTS},
@@ -1484,8 +1508,8 @@ mod history_tests {
     fn placement_key_includes_zoom_even_when_physical_rect_is_unchanged() {
         let rect = crate::native::PreviewRect(0, 0, 320, 180);
         assert_ne!(
-            PreviewPlacement::new(rect, rect, 1.25),
-            PreviewPlacement::new(rect, rect, 1.5)
+            PreviewPlacement::new(OutputView::Browser, rect, rect, 1.25),
+            PreviewPlacement::new(OutputView::Browser, rect, rect, 1.5)
         );
     }
     #[test]
@@ -1494,7 +1518,10 @@ mod history_tests {
         let mut source = app.session.doc.sources[0].clone();
         let rect = crate::native::PreviewRect(0, 0, 320, 180);
         app.runtime.start(&source, true).unwrap();
-        app.placed = Some((source.id, PreviewPlacement::new(rect, rect, 1.0)));
+        app.placed = Some((
+            source.id,
+            PreviewPlacement::new(OutputView::Browser, rect, rect, 1.0),
+        ));
         source.name.push_str("-renamed");
         app.commit_source(source, true).unwrap();
         assert!(app.placed.is_none());
@@ -1665,8 +1692,8 @@ mod history_tests {
                     Event::Open(2),
                     Event::Begin(2),
                     Event::Offer(2, 1280, 720),
-                    Event::End(2, 1280, 720, 1),
-                    Event::Resize(2, 1920, 1080)
+                    Event::End(2, linked(1280, 720), 1),
+                    Event::Resize(2, linked(1920, 1080))
                 ]
             );
         });
@@ -1716,9 +1743,9 @@ mod history_tests {
                 &[
                     Event::Open(1),
                     Event::Begin(1),
-                    Event::End(1, 0, 0, 0),
+                    Event::End(1, linked(1920, 1080), 0),
                     Event::Begin(1),
-                    Event::End(1, 0, 0, 0)
+                    Event::End(1, linked(1920, 1080), 0)
                 ]
             )
         });
@@ -1752,7 +1779,7 @@ mod history_tests {
             assert!(!app.file.exists());
             assert_eq!(app.session.doc.sources[0].canvas.width, 500);
             assert_eq!(app.runtime.active[&1].paused, paused);
-            EVENTS.with_borrow(|events| assert_eq!(events, &[Event::Resize(1, 500, 450)]));
+            EVENTS.with_borrow(|events| assert_eq!(events, &[Event::Resize(1, linked(500, 450))]));
             app.replay(Undo).unwrap();
             assert!(app.history.peek(Undo).is_none());
         }

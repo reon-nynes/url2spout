@@ -1,4 +1,4 @@
-#include "cef_preview.h"
+#include "texture_preview.h"
 #include "desktop_preview.h"
 #include <DispatcherQueue.h>
 #include <d3d11.h>
@@ -102,11 +102,16 @@ bool PreviewSurface::attach(intptr_t hwnd, Api::Placement p,
 }
 void PreviewSurface::present(ID3D11Texture2D *frame) noexcept {
   if (state) {
+    if (!frame) {
+      // A view change can precede the first successful stream publication.
+      state->display.detach();
+      return;
+    }
     try {
       state->draw(frame);
     } catch (...) {
       // Retain the requested placement. A replacement device/frame can arrive
-      // without another egui placement change (including after CEF fallback).
+      // without another egui placement change.
       state->display.detach();
       state->chain = nullptr;
       state->device = nullptr;

@@ -1,3 +1,5 @@
+#[path = "dual_output.rs"]
+mod dual_output;
 use crate::{
     config::Config,
     native::Api,
@@ -33,10 +35,19 @@ fn wait_for(timeout: Duration, label: &str, mut check: impl FnMut() -> bool) -> 
 }
 fn color(api: &Api, id: u64, expected: [u8; 4]) -> Result<(), String> {
     wait("expected page color", || {
-        api.thumbnail(id, 1, 1).is_some_and(|data| data == expected)
+        api.thumbnail(id, OutputView::Stream, 1, 1)
+            .is_some_and(|data| data == expected)
     })
 }
 
+fn linked(w: u32, h: u32) -> crate::native::OutputSizes {
+    crate::native::OutputSizes {
+        browser_w: w,
+        browser_h: h,
+        stream_w: w,
+        stream_h: h,
+    }
+}
 fn set_browser_size(source: &mut Source, width: u32, height: u32) -> Result<(), String> {
     source.edit_size(SizeEdit::Resize(
         OutputView::Browser,
@@ -65,6 +76,15 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         a.canvas.scale = 1.25;
         a.canvas.fps = 5;
     }
+    if kind == "DualOutput" {
+        a.edit_size(SizeEdit::Resize(
+            OutputView::Stream,
+            Size {
+                width: 1080,
+                height: 1080,
+            },
+        ))?;
+    }
     runtime.start(&a, true)?;
     std::fs::write(profile.join("step"), "waiting for first paint").map_err(|e| e.to_string())?;
     if kind == "ResizeWatchdog" {
@@ -76,27 +96,38 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         if held.frames != 0 || held.path != 1 {
             return Err("Fallback occurred before resize settlement".into());
         }
-        (api.end_resize)(1, 1920, 1080, 0);
+        (api.end_resize)(1, linked(1920, 1080), 0);
         wait("settled viewport watchdog switched to pixel paint", || {
             let state = api.snapshot(1);
             state.frames > 0 && state.path == 2
         })?;
     }
-    wait_for_start("first moving local frame", || api.snapshot(1).frames >= 3).map_err(|why| {
-        let state = api.snapshot(1);
-        format!(
-            "{why} (path {}, frames {}, renderer {:?})",
-            state.path,
-            state.frames,
-            state.error()
-        )
-    })?;
+    if kind == "DualOutput" {
+        dual_output::check(&mut runtime, a.clone(), profile)?;
+    }
+    if kind != "DualOutput" {
+        wait_for_start("first moving local frame", || api.snapshot(1).frames >= 3).map_err(
+            |why| {
+                let state = api.snapshot(1);
+                format!(
+                    "{why} (path {}, frames {}, renderer {:?})",
+                    state.path,
+                    state.frames,
+                    state.error()
+                )
+            },
+        )?;
+    }
     if kind == "AdjacentSnapshot" {
-        color(api, 1, [0, 255, 0, 255])
-            .map_err(|e| format!("{e}; initial {:?}", api.thumbnail(1, 1, 1)))?;
+        color(api, 1, [0, 255, 0, 255]).map_err(|e| {
+            format!(
+                "{e}; initial {:?}",
+                api.thumbnail(1, OutputView::Stream, 1, 1)
+            )
+        })?;
         (api.begin_resize)(1);
         let frozen = api.snapshot(1).frames;
-        (api.end_resize)(1, 649, 450, 1);
+        (api.end_resize)(1, linked(649, 450), 1);
         thread::sleep(Duration::from_millis(300));
         if api.snapshot(1).frames != frozen {
             return Err("Published a snapshot before the delayed paint fence".into());
@@ -119,7 +150,7 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         if recover && !profile.join("recovered-paint-ack").exists() {
             return Err("Recovery bypassed the resize paint acknowledgment".into());
         }
-        if api.thumbnail(1, 1, 1).as_deref() != Some(&[0, 0, 255, 255])
+        if api.thumbnail(1, OutputView::Stream, 1, 1).as_deref() != Some(&[0, 0, 255, 255])
             || api.snapshot(1).frames != frozen + 1
         {
             return Err("First new-size pixels retained the old CSS breakpoint".into());
@@ -138,7 +169,7 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         ack("viewport-500")?;
         mark("live-hold")?;
         ack("live-locked")?;
-        (api.end_resize)(1, 500, 450, 1);
+        (api.end_resize)(1, linked(500, 450), 1);
         mark("live-ended")?;
         ack("live-unlocking")?;
         if api.snapshot(1).frames != frozen {
@@ -153,7 +184,7 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         (api.offer_viewport)(1, 800, 450);
         ack("viewport-800")?;
         std::fs::remove_file(profile.join("viewport-500")).map_err(|e| e.to_string())?;
-        (api.end_resize)(1, 500, 450, 0);
+        (api.end_resize)(1, linked(500, 450), 0);
         ack("viewport-500")?;
         mark("live-paused")?;
         ack("live-frozen")?;
@@ -172,7 +203,7 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         let paused = api.snapshot(1).frames;
         (api.begin_resize)(1);
         (api.offer_viewport)(1, 800, 450);
-        (api.end_resize)(1, 800, 450, 1);
+        (api.end_resize)(1, linked(800, 450), 1);
         mark("live-paused-commit")?;
         ack("live-old-size")?;
         if api.snapshot(1).frames != paused {
@@ -206,7 +237,7 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         }
         // The overlay has a solid red patch in the upper-left corner. A blank
         // browser startup paint would register the name but be useless to OBS.
-        let thumbnail = api.thumbnail(99, 640, 360);
+        let thumbnail = api.thumbnail(99, OutputView::Stream, 640, 360);
         if !thumbnail
             .as_deref()
             .is_some_and(|image| image.starts_with(&[255, 0, 0, 255]))
@@ -281,7 +312,7 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         a.css = "html,body{background:lime!important} i,b,em,output{display:none}".into();
         api.css(&a, true);
         thread::sleep(Duration::from_millis(400));
-        let frozen_color = api.thumbnail(1, 1, 1);
+        let frozen_color = api.thumbnail(1, OutputView::Stream, 1, 1);
         let mutex_name =
             std::ffi::CString::new(format!("{}_SpoutAccessMutex", api.snapshot(1).name())).unwrap();
         #[link(name = "kernel32")]

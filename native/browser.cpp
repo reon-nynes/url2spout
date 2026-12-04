@@ -1,5 +1,5 @@
 #include "bridge.h"
-#include "cef_preview.h"
+#include "texture_preview.h"
 #include "viewport_offers.h"
 
 #include "graphics.h"
@@ -50,19 +50,22 @@ class Page final : public CefClient,
                    public CefRequestHandler {
 public:
   explicit Page(const Options &o)
-      : url(o.url), script(o.style_script), width(o.width), height(o.height),
-        fps(o.fps), scale(o.scale), pixel(o.pixel != 0), graphics(o.name) {}
+      : url(o.url), script(o.style_script), width(o.sizes.browser_w),
+        height(o.sizes.browser_h), fps(o.fps), scale(o.scale),
+        pixel(o.pixel != 0), committed(o.sizes), graphics(o.name) {}
   CefRefPtr<CefBrowser> browser;
   std::string url, script, error;
   unsigned width, height, fps;
   float scale;
   bool pixel, paused = false, stopping = false, received = false,
               fallback_pending = false, load_failed = false;
-  unsigned committed_w = width, committed_h = height;
+  OutputSizes committed;
+  OutputView selected = OutputView::Browser;
+  bool offered = false;
   bool holding = false;
   bool retry_scheduled = false, first_document_loaded = false,
        received_document = false, published_document = false;
-  uint64_t frames = 0;
+  uint64_t frames = 0, browser_frames = 0;
   Graphics graphics;
   PreviewSurface display;
   void start() {
@@ -82,8 +85,10 @@ public:
     if (retry_scheduled || stopping || holding || !received ||
         (paused && (published_document || !received_document)))
       return;
-    if (graphics.publish(width, height)) {
+    if (graphics.publish(committed.stream_w, committed.stream_h)) {
       ++frames;
+      if (selected == OutputView::Stream)
+        display.present(graphics.preview_frame(selected));
       published_document |= received_document;
       return;
     }
@@ -216,13 +221,17 @@ public:
         fallback_pending)
       return;
 #ifdef URL2SPOUT_VERIFY
+    if (GetEnvironmentVariableW(L"URL2SPOUT_TEST_HOLD_CAPTURES", nullptr, 0))
+      return;
     if (!pixel &&
         GetEnvironmentVariableW(L"URL2SPOUT_TEST_NO_CEF_PAINT", nullptr, 0))
       return;
 #endif
     try {
       copy();
-      display.present(graphics.browser_frame());
+      ++browser_frames;
+      if (selected == OutputView::Browser)
+        display.present(graphics.preview_frame(selected));
 #ifdef URL2SPOUT_VERIFY
       if (!received)
         trace_repaint("eligible");
@@ -331,6 +340,7 @@ public:
   void info(Stats &s) {
     s = {};
     s.frames = frames;
+    s.browser_frames = browser_frames;
     s.path = pixel ? 2 : 1;
     s.failed = load_failed;
     strncpy_s(s.name, graphics.registered_name().c_str(), _TRUNCATE);
@@ -425,22 +435,27 @@ void style(uint64_t id, const char *js) {
     p->apply_style();
   });
 }
-void resize(uint64_t id, unsigned w, unsigned h, unsigned fps, float scale) {
+void resize(uint64_t id, OutputSizes sizes, unsigned fps, float scale) {
   on_ui([=] {
     auto p = pages.at(id);
-    if (p->width != w || p->height != h || p->scale != scale)
-      p->received = false;
-    p->committed_w = p->width = w;
-    p->committed_h = p->height = h;
+    const bool viewport_changed = p->width != sizes.browser_w ||
+                                  p->height != sizes.browser_h ||
+                                  p->scale != scale;
+    const bool stream_changed = sizes.stream_w != p->committed.stream_w ||
+                                sizes.stream_h != p->committed.stream_h;
+    p->committed = sizes;
+    if (p->browser && fps != p->fps)
+      p->browser->GetHost()->SetWindowlessFrameRate(fps);
     p->fps = fps;
     p->scale = scale;
-    if (p->browser) {
-      auto host = p->browser->GetHost();
-      host->SetWindowlessFrameRate(fps);
-      host->NotifyScreenInfoChanged();
-      host->WasResized();
-      host->Invalidate(PET_VIEW);
-      p->watch_viewport_paint();
+    try {
+      if (viewport_changed)
+        p->viewport(sizes.browser_w, sizes.browser_h);
+      else if (stream_changed)
+        p->publish();
+    } catch (const std::exception &e) {
+      p->error = e.what();
+      p->load_failed = true;
     }
   });
 }
@@ -457,33 +472,47 @@ void offer_viewport(uint64_t id, unsigned w, unsigned h) {
   if (!CefPostTask(TID_UI, new Action([id] {
                      auto size = offers.take(id);
                      auto it = pages.find(id);
-                     if (size && it != pages.end() && it->second->holding)
+                     if (size && it != pages.end() && it->second->holding) {
+                       it->second->offered = true;
                        it->second->viewport(size->first, size->second);
+                     }
                    })))
     offers.take(id);
 }
-void end_resize(uint64_t id, unsigned w, unsigned h, int commit) {
+void end_resize(uint64_t id, OutputSizes sizes, int commit) {
   offers.take(id);
   on_ui([=] {
     auto it = pages.find(id);
     if (it == pages.end() || !it->second->holding)
       return;
     auto p = it->second;
-    if (commit) {
-      p->committed_w = w;
-      p->committed_h = h;
-    }
-    p->viewport(p->committed_w, p->committed_h);
+    if (commit)
+      p->committed = sizes;
+    const auto final = p->committed;
     p->holding = false;
+    if (p->offered || p->width != final.browser_w ||
+        p->height != final.browser_h) {
+      p->offered = false;
+      p->viewport(final.browser_w, final.browser_h);
+    } else {
+      try {
+        p->publish();
+      } catch (const std::exception &e) {
+        p->error = e.what();
+        p->load_failed = true;
+      }
+    }
     p->arm_paint_watchdog();
   });
 }
 void stats(uint64_t id, Stats *out) {
   on_ui([=] { pages.at(id)->info(*out); });
 }
-int preview(uint64_t id, unsigned w, unsigned h, uint8_t *out) {
+int preview(uint64_t id, OutputView view, unsigned w, unsigned h,
+            uint8_t *out) {
   try {
-    return on_ui([=] { return pages.at(id)->graphics.preview(w, h, out); });
+    return on_ui(
+        [=] { return pages.at(id)->graphics.preview(view, w, h, out); });
   } catch (const std::exception &) {
     return 0;
   }
@@ -492,9 +521,9 @@ int place_preview(uint64_t id, intptr_t hwnd, Api::Placement placement) {
   try {
     return on_ui([=] {
       auto p = pages.at(id);
+      p->selected = placement.view;
       return p->display.attach(hwnd, placement, p->graphics.capture_device(),
-                               p->received ? p->graphics.browser_frame()
-                                           : nullptr);
+                               p->graphics.preview_frame(p->selected));
     });
   } catch (...) {
     return 0;
@@ -506,8 +535,15 @@ int move_preview(uint64_t id, Api::Placement placement) {
   if (CefPostTask(TID_UI, new Action([id] {
                     auto p = placements.take(id);
                     auto it = pages.find(id);
-                    if (p && it != pages.end())
-                      it->second->display.place(*p);
+                    if (p && it != pages.end()) {
+                      auto &page = *it->second;
+                      page.display.place(*p);
+                      if (page.selected != p->view) {
+                        page.selected = p->view;
+                        page.display.present(
+                            page.graphics.preview_frame(p->view));
+                      }
+                    }
                   })))
     return 1;
   placements.take(id);
