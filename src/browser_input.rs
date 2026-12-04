@@ -123,6 +123,16 @@ fn names(key: egui::Key, shift: bool) -> (String, String, u32) {
     };
     (value.into(), code.into(), vk)
 }
+/// Windows may deliver key-up to another application after focus loss.
+/// Reconcile only keys that were held by this page, once focus returns.
+pub(crate) fn still_down(key: egui::Key) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetAsyncKeyState(vkey: i32) -> i16;
+    }
+    let (_, _, vk) = names(key, false);
+    vk != 0 && unsafe { GetAsyncKeyState(vk as i32) < 0 }
+}
 impl BrowserInput {
     pub(crate) fn protocol(self) -> (InputKind, Value) {
         match self {

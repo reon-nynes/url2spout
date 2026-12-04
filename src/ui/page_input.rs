@@ -19,6 +19,9 @@ pub(super) struct PageInput {
     buttons: u8,
     keys: Vec<(egui::Key, egui::Key)>,
     mods: u8,
+    // Physically held keys whose browser key-up has already been synthesized.
+    released: Vec<(egui::Key, egui::Key)>,
+    window_blurred: bool,
 }
 fn modifiers(m: egui::Modifiers) -> u8 {
     u8::from(m.alt)
@@ -71,6 +74,7 @@ impl PageInput {
     pub(super) fn release(&mut self, mut send: impl FnMut(u64, BrowserInput)) {
         if let Some(id) = self.owner.take() {
             for (key, physical) in self.keys.drain(..).rev() {
+                self.released.push((key, physical));
                 send(
                     id,
                     BrowserInput::Key {
@@ -112,19 +116,99 @@ impl PageInput {
     pub(super) fn route(
         &mut self,
         raw: &mut egui::RawInput,
+        target: Option<InputTarget>,
+        send: impl FnMut(u64, BrowserInput),
+    ) -> bool {
+        self.route_with_keys(raw, target, send, crate::browser_input::still_down)
+    }
+
+    fn route_with_keys(
+        &mut self,
+        raw: &mut egui::RawInput,
         mut target: Option<InputTarget>,
         mut send: impl FnMut(u64, BrowserInput),
+        still_down: impl Fn(egui::Key) -> bool,
     ) -> bool {
         use egui::Event::*;
-        if !raw.focused || raw.events.iter().any(|e| matches!(e, WindowFocused(false))) {
-            target = None;
-        }
+        // RawInput.focused is the final state of the frame. Prefer ordered
+        // transitions whenever the integration supplies them.
+        let explicit_focus = raw.events.iter().any(|e| matches!(e, WindowFocused(_)));
+        let losing_focus =
+            !raw.focused || raw.events.iter().any(|e| matches!(e, WindowFocused(false)));
+        let mut stale_focus = self.focused && self.owner != target.map(|t| t.id) && losing_focus;
         if self.owner.is_some() && self.owner != target.map(|t| t.id) {
             self.release(&mut send);
         }
+        if !explicit_focus && self.window_blurred == raw.focused {
+            if raw.focused {
+                self.released.retain(|&(key, _)| still_down(key));
+            } else {
+                self.release(&mut send);
+            }
+            self.window_blurred = !raw.focused;
+        }
+
+        // A synthetic key-up may precede or follow WindowFocused(false).
+        // Defer that distinction to the OS snapshot on the next focus gain.
+        let mut before_blur = Vec::new();
         let mut exit = false;
         let mut events = std::mem::take(&mut raw.events).into_iter().peekable();
         while let Some(event) = events.next() {
+            if let WindowFocused(focused) = event {
+                if !focused {
+                    self.release(&mut send);
+                    for k in before_blur.drain(..) {
+                        if !self.released.contains(&k) {
+                            self.released.push(k);
+                        }
+                    }
+                } else if self.window_blurred {
+                    self.released.retain(|&(key, _)| still_down(key));
+                }
+                stale_focus = false;
+                self.window_blurred = !focused;
+                raw.events.push(event);
+                continue;
+            }
+            // winit does not preserve its repeat flag in RawInput. Match
+            // physical keys even when focus/tool/source changed earlier this frame.
+            if let Key {
+                key,
+                physical_key,
+                pressed,
+                ..
+            } = &event
+            {
+                let physical = physical_key.unwrap_or(*key);
+                if let Some(i) = self.released.iter().position(|&(_, p)| p == physical) {
+                    if !pressed {
+                        if !self.window_blurred {
+                            let k = self.released.swap_remove(i);
+                            if losing_focus {
+                                before_blur.push(k);
+                            }
+                        }
+                    } else if matches!(events.peek(), Some(Text(_))) {
+                        events.next();
+                    }
+                    continue;
+                }
+            }
+            if (self.window_blurred || stale_focus)
+                && matches!(
+                    event,
+                    Key { pressed: true, .. } | Text(_) | Paste(_) | Copy | Cut | Ime(_)
+                )
+            {
+                continue;
+            }
+            if self.window_blurred {
+                // Preserve outer widget releases and the focus event itself.
+                if !matches!(event, PointerButton { pressed: true, .. }) {
+                    raw.events.push(event);
+                }
+                continue;
+            }
             let Some(t) = target else {
                 raw.events.push(event);
                 continue;
@@ -252,7 +336,10 @@ impl PageInput {
                         self.keys.push(k);
                     }
                     if !*pressed {
-                        self.keys.remove(held.unwrap());
+                        let previous = self.keys.remove(held.unwrap());
+                        if losing_focus {
+                            before_blur.push(previous);
+                        }
                     }
                     let text = if *pressed && matches!(events.peek(), Some(Text(_))) {
                         match events.next() {
@@ -564,6 +651,132 @@ mod tests {
                 ]
             )
         });
+    }
+    fn release_key(key: Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+    #[test]
+    fn page_input_held_keys_cannot_edit_host_or_second_page_until_released() {
+        let mut state = PageInput::default();
+        let p = pos2(150., 100.);
+        run(
+            &mut state,
+            Some(target(1)),
+            vec![press(p, true), press(p, false), key(Key::Z), key(Key::B)],
+        );
+        state.release(|_, _| {});
+        // egui-winit sends repeat=false. A repeat of a printable physical key
+        // also has an adjacent Text payload in the very same OS input batch.
+        let repeats = vec![key(Key::Z), key(Key::B), Event::Text("b".into())];
+        let (raw, sent, _) = run(&mut state, None, repeats.clone());
+        assert!(
+            raw.is_empty() && sent.is_empty(),
+            "Host received quarantined shortcut/text: {raw:?}"
+        );
+        run(
+            &mut state,
+            Some(target(2)),
+            vec![press(p, true), press(p, false)],
+        );
+        let (raw, sent, _) = run(&mut state, Some(target(2)), repeats);
+        assert!(
+            raw.is_empty() && sent.is_empty(),
+            "New page received repeats: {sent:?}"
+        );
+        run(
+            &mut state,
+            Some(target(2)),
+            vec![release_key(Key::Z), release_key(Key::B)],
+        );
+        let (_, sent, _) = run(
+            &mut state,
+            Some(target(2)),
+            vec![key(Key::Z), key(Key::B), Event::Text("b".into())],
+        );
+        assert!(sent.iter().any(|(id, e)| *id == 2
+            && matches!(e,BrowserInput::Key{key:Key::B,text:Some(s),..} if s=="b")));
+    }
+    #[test]
+    fn page_input_routes_shortcut_before_loss_even_when_final_focus_is_false() {
+        let mut state = PageInput::default();
+        let p = pos2(150., 100.);
+        run(
+            &mut state,
+            Some(target(1)),
+            vec![press(p, true), press(p, false)],
+        );
+        let mut raw = RawInput {
+            focused: false,
+            events: vec![
+                key(Key::Z),
+                Event::WindowFocused(false),
+                key(Key::A),
+                Event::Text("a".into()),
+            ],
+            ..Default::default()
+        };
+        let mut sent = vec![];
+        state.route(&mut raw, Some(target(1)), |id, e| sent.push((id, e)));
+        assert_eq!(raw.events, vec![Event::WindowFocused(false)]);
+        assert!(sent.iter().any(|(id, e)| *id == 1
+            && matches!(
+                e,
+                BrowserInput::Key {
+                    key: Key::Z,
+                    down: true,
+                    ..
+                }
+            )));
+        assert!(!sent.iter().any(|(_, e)| matches!(
+            e,
+            BrowserInput::Key { key: Key::A, .. } | BrowserInput::Text(_)
+        )));
+        assert_eq!(sent.last(), Some(&(1, BrowserInput::Focus(false))));
+    }
+    #[test]
+    fn page_input_recovers_held_key_state_after_real_window_blur() {
+        for events in [
+            vec![Event::WindowFocused(false), release_key(Key::B)],
+            vec![release_key(Key::B), Event::WindowFocused(false)],
+        ] {
+            let mut state = PageInput::default();
+            let p = pos2(150., 100.);
+            run(
+                &mut state,
+                Some(target(1)),
+                vec![press(p, true), press(p, false), key(Key::B), key(Key::Z)],
+            );
+            // Integrations may synthesize a key-up when focus leaves. B actually
+            // remains held, while Z is subsequently released in another window.
+            let mut blur = RawInput {
+                focused: false,
+                events,
+                ..Default::default()
+            };
+            state.route(&mut blur, Some(target(1)), |_, _| {});
+            let mut returned = RawInput {
+                events: vec![
+                    Event::WindowFocused(true),
+                    key(Key::B),
+                    Event::Text("b".into()),
+                    key(Key::Z),
+                ],
+                ..Default::default()
+            };
+            state.route_with_keys(&mut returned, None, |_, _| {}, |k| k == Key::B);
+            assert_eq!(
+                returned.events,
+                vec![Event::WindowFocused(true), key(Key::Z)]
+            );
+            let (raw, _, _) = run(&mut state, None, vec![release_key(Key::B), key(Key::B)]);
+            assert_eq!(raw, vec![key(Key::B)]);
+        }
     }
     #[test]
     fn page_input_main_and_unavailable_target_leave_app_input_untouched() {

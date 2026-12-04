@@ -193,8 +193,28 @@ def exercise_pointer(engine, profile):
             u.mouse_event(16, 0, 0, 0, 0)
             u.keybd_event(39, 0, 2, 0)
         assert all(r["type"] == "ready" for r in records if r["source"] == "/two")
-        click_control(hwnd, "Interactive overlay", "Button")
-        control(hwnd, sender)
+        # Repeated Ctrl+Z while still physically down must reach neither app
+        # history (which would stop the first source) nor its newly focused form.
+        at(point(teal))
+        u.keybd_event(17, 0, 0, 0)
+        u.keybd_event(90, 0, 0, 0)
+        try:
+            seen("keydown", source="/two", key="z", ctrl=True)
+            click_control(hwnd, "Interactive overlay", "Button")
+            control(hwnd, sender)
+            u.keybd_event(90, 0, 0, 0)
+            receiver("dual-clicked")
+            at(point(teal))
+            n = len(records)
+            u.keybd_event(90, 0, 0, 0)
+        finally:
+            u.keybd_event(90, 0, 2, 0)
+            u.keybd_event(17, 0, 2, 0)
+        key(hwnd, 36)
+        seen("keydown", source="/one", key="Home")
+        assert not any(
+            r["type"] == "keydown" and r.get("key") == "z" for r in records[n:]
+        ), records[n:]
         # A minimize/focus loss must release while the real key/button are still held.
         at(point(teal))
         n = len(records)
