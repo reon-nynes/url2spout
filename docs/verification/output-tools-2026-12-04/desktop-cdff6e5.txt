@@ -1,0 +1,28 @@
+Final application commit cdff6e5271c995d6fec982eafecfcad85211ef9f
+Windows x64, both browser backends
+Verification UI SHA-256 9b9ba156a1bc0b74b74aaf6708bfd80a6088b9181d05d7cd3bb028eaea2e8754
+Release UI SHA-256 cee1cce49c9d6b6bffdc1db786367b6c2c4d7b33e60f683ce362d0f191fabc16
+
+python scripts/test_pointer_tools.py webview2 cef
+PASS webview2: CSS target 312,132, trusted click/drag/key/wheel, form undo, Unicode insertion, held input on switch/minimize, corner takeover, identical Spout pixels across tool switch
+PASS cef: CSS target 312,132, trusted click/drag/key/wheel, form undo, Unicode insertion, held input on switch/minimize, corner takeover, identical Spout pixels across tool switch
+
+scripts/test-portable.ps1 with both single-file executables and both folder archives
+Testing url2spout-webview2-portable.exe
+PASS Portable-48716: 1920x1080 BGRA, premultiplied alpha, animation
+PASS cold launch, single-file delivery, Chinese profile, Spout transparency and motion
+PASS Portable-48716: 1920x1080 BGRA, premultiplied alpha, animation
+PASS warm launch, single-file delivery, Chinese profile, Spout transparency and motion
+PASS Portable-48716: 1920x1080 BGRA, premultiplied alpha, animation
+PASS repair launch, single-file delivery, Chinese profile, Spout transparency and motion
+Testing url2spout-cef-portable.exe
+PASS Portable-48716: 1920x1080 BGRA, premultiplied alpha, animation
+PASS cold launch, single-file delivery, Chinese profile, Spout transparency and motion
+PASS Portable-48716: 1920x1080 BGRA, premultiplied alpha, animation
+PASS warm launch, single-file delivery, Chinese profile, Spout transparency and motion
+PASS Portable-48716: 1920x1080 BGRA, premultiplied alpha, animation
+PASS repair launch, single-file delivery, Chinese profile, Spout transparency and motion
+PASS Portable-48716: 1920x1080 BGRA, premultiplied alpha, animation
+PASS url2spout-webview2-windows-x64.zip matches tested payload, extracted launch, Spout transparency and motion
+PASS Portable-48716: 1920x1080 BGRA, premultiplied alpha, animation
+PASS url2spout-cef-windows-x64.zip matches tested payload, extracted launch, Spout transparency and motion

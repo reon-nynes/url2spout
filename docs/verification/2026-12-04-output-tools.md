@@ -2,11 +2,13 @@
 
 ## What ran
 
-The application sources were at `5331d53c6b20a933573ce15c7e1018d1bb4fc1ee`. The acceptance harness and guide were updated during this verification. Both Rust configurations passed 102 tests each (71 library and 31 integration). Both verification hosts were staged in Release mode. The packaging checks below use a separate build with verification disabled.
+The initial desktop and OBS matrix ran at `5331d53`. The final review changed Home settings, legacy import checks and clipboard shortcut ownership. The application and release packages finished at `cdff6e5`. The normal and verification Rust configurations each passed 106 tests (75 library and 31 integration). Both verification hosts ran optimized builds. The release packages were built separately with verification disabled.
 
 The desktop ran Windows 11 Pro build 26200 on an NVIDIA GeForce RTX 5090 with driver 32.0.16.1088, at 3840 × 2160 and 144 DPI (150%). WebView2 used Evergreen 158.0.4370.45. CEF used 150.0.25 with Chromium 150.0.7871.290. Each physical suite used its own project and profile, a unique sender name and the real Windows desktop. The webpage observation server listened on loopback. The OBS check loaded libobs 33.0.3 and win-spout 1.15.0 into a separate test process with a temporary configuration.
 
-The [selected run output](output-tools-2026-12-04/desktop-results.txt) records both sets of size observations, capture paths, real Pointer results, history replay and OBS transitions. The [package manifest](output-tools-2026-12-04/packages.csv) gives the exact size and SHA-256 of each Windows x64 deliverable.
+The [Chinese unsaved-project prompt](output-tools-2026-12-04/unsaved-project-zh.png) shows its three right-aligned controls and the initial Save focus. The [selected run output](output-tools-2026-12-04/desktop-results.txt) records both sets of size observations, capture paths, real Pointer results, history replay and OBS transitions. The [package manifest](output-tools-2026-12-04/packages.csv) gives the exact size and SHA-256 of each Windows x64 deliverable.
+
+The [final project and Main/Pointer run](output-tools-2026-12-04/desktop-ebbb569.txt) exercised both engines at `ebbb569`. It included Home settings and rejection of an unrelated JSON file while the original receiver continued to animate. The final change at `cdff6e5` handled two clipboard shortcut triggers being held simultaneously. Both release-mode verification hosts passed the physical Pointer suite again. The two-key permutations were checked with injected keyboard state, without using the system clipboard. The [final-build results](output-tools-2026-12-04/desktop-cdff6e5.txt) include the two Pointer runs and all eight production launches.
 
 ## Six acceptance scenarios
 
@@ -58,8 +60,8 @@ With the preview hidden, the browser handle test took a different path. During t
 
 | Edition | Portable EXE | Folder ZIP | Result |
 | --- | ---: | ---: | --- |
-| WebView2 | 15,044,205 bytes | 14,463,085 bytes | Cold, warm, damaged-cache repair and extracted ZIP launch passed |
-| CEF | 193,511,970 bytes | 192,930,850 bytes | Cold, warm, damaged-cache repair and extracted ZIP launch passed |
+| WebView2 | 15,049,467 bytes | 14,468,347 bytes | Cold, warm, damaged-cache repair and extracted ZIP launch passed |
+| CEF | 193,517,232 bytes | 192,936,112 bytes | Cold, warm, damaged-cache repair and extracted ZIP launch passed |
 
 For all eight launches the independent subscriber verified a moving 1920 × 1080 BGRA image and premultiplied transparency. Each renamed launcher ran alone in a directory with Chinese characters. The cached editions remained separate and retained the Chinese profile. Each ZIP's SHA-256 matched the corresponding payload verified by the launcher. The ZIPs contained 9 and 245 entries respectively, included the updated README, omitted the receiver and graphics test binaries, and carried identical normal Rust UI DLLs. The normal UI digest differed from the verification DLL.
 
