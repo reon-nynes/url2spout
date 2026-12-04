@@ -42,6 +42,60 @@ pub fn run(api: &'static Api) -> i32 {
         }
     }
 }
+struct ShortcutInput {
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+    editing: bool,
+    modal: bool,
+    drag: bool,
+}
+
+fn history_shortcut(input: ShortcutInput) -> Option<Direction> {
+    let m = input.modifiers;
+    if input.editing || input.modal || input.drag || !m.ctrl || m.alt || m.mac_cmd {
+        return None;
+    }
+    match (input.key, m.shift) {
+        (egui::Key::Z, false) => Some(Direction::Undo),
+        (egui::Key::Y, false) | (egui::Key::Z, true) => Some(Direction::Redo),
+        _ => None,
+    }
+}
+
+fn editing_text(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.focused())
+        .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
+}
+
+fn take_history_commands(ctx: &egui::Context, modal: bool, drag: bool) -> Vec<Direction> {
+    let editing = editing_text(ctx);
+    let mut commands = Vec::new();
+    ctx.input_mut(|i| {
+        i.events.retain(|event| {
+            if let egui::Event::Key {
+                key,
+                modifiers,
+                pressed: true,
+                ..
+            } = event
+            {
+                if let Some(dir) = history_shortcut(ShortcutInput {
+                    key: *key,
+                    modifiers: *modifiers,
+                    editing,
+                    modal,
+                    drag,
+                }) {
+                    commands.push(dir);
+                    return false;
+                }
+            }
+            true
+        })
+    });
+    commands
+}
+
 struct App {
     config: Config,
     hwnd: isize,
@@ -260,6 +314,21 @@ impl App {
         self.select(Some(id));
         Ok(())
     }
+    fn history_modal(&self, ctx: &egui::Context) -> bool {
+        self.adding
+            || self.settings
+            || self.delete_target.is_some()
+            || (self.properties && ctx.screen_rect().width() < COMPACT_WIDTH)
+    }
+
+    fn run_history(&mut self, direction: Direction) {
+        if self.history.peek(direction).is_some() {
+            if let Err(error) = self.replay(direction) {
+                self.notice = error;
+            }
+        }
+    }
+
     fn top(&mut self, ctx: &egui::Context) {
         let l = self.config.language;
         egui::TopBottomPanel::top("tools")
@@ -272,6 +341,37 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(l.t("Settings", "设置")).clicked() {
                             self.settings = true;
+                        }
+                        for (dir, action, chord) in [
+                            (Direction::Redo, l.t("Redo", "重做"), "Ctrl+Y"),
+                            (Direction::Undo, l.t("Undo", "撤销"), "Ctrl+Z"),
+                        ] {
+                            let entry = self.history.peek(dir);
+                            let label = entry.map(|e| {
+                                self.config
+                                    .sources
+                                    .iter()
+                                    .find(|s| s.id == e.before.id)
+                                    .map_or(e.before.label.as_str(), |s| s.label.as_str())
+                            });
+                            let caption = label.map_or_else(
+                                || action.to_owned(),
+                                |label| format!("{action} {label}"),
+                            );
+                            let enabled = entry.is_some()
+                                && !self.history_modal(ctx)
+                                && self.transform.pending_size().is_none()
+                                && !editing_text(ctx);
+                            let response = ui.add_enabled(
+                                enabled,
+                                egui::Button::new(format!(
+                                    "{} ({chord})",
+                                    caption.chars().take(18).collect::<String>()
+                                )),
+                            );
+                            if response.on_hover_text(caption).clicked() {
+                                self.run_history(dir);
+                            }
                         }
                         let paused = self.runtime.active.values().any(|a| a.paused);
                         if ui
@@ -897,6 +997,13 @@ impl eframe::App for App {
             }
             self.next_stats = Instant::now() + Duration::from_millis(150);
         }
+        for dir in take_history_commands(
+            ctx,
+            self.history_modal(ctx),
+            self.transform.pending_size().is_some(),
+        ) {
+            self.run_history(dir);
+        }
         self.top(ctx);
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -1209,5 +1316,99 @@ mod history_tests {
             app.drafts.get(&app.selected.unwrap()).unwrap().label,
             "A draft"
         );
+    }
+}
+
+#[cfg(test)]
+mod shortcuts {
+    use super::*;
+    use egui::{Event, Key, Modifiers};
+
+    fn key(key: Key, shift: bool) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers {
+                ctrl: true,
+                command: true,
+                shift,
+                ..Default::default()
+            },
+        }
+    }
+    #[test]
+    fn history_shortcut_dispatch() {
+        for (k, shift, wanted) in [
+            (Key::Z, false, "undo"),
+            (Key::Y, false, "redo"),
+            (Key::Z, true, "redo"),
+        ] {
+            let ctx = egui::Context::default();
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![key(k, shift)],
+                    ..Default::default()
+                },
+                |ctx| {
+                    for (modal, drag) in [(true, false), (false, true)] {
+                        assert!(take_history_commands(ctx, modal, drag).is_empty());
+                    }
+                    let commands = take_history_commands(ctx, false, false);
+                    assert_eq!(commands.len(), 1);
+                    assert_eq!(
+                        match commands[0] {
+                            Direction::Undo => "undo",
+                            Direction::Redo => "redo",
+                        },
+                        wanted
+                    );
+                    assert!(take_history_commands(ctx, false, false).is_empty());
+                },
+            );
+        }
+    }
+    #[test]
+    fn history_shortcut_editors_keep_the_event_once() {
+        for kind in ["url", "css", "numeric"] {
+            let ctx = egui::Context::default();
+            let mut value = String::new();
+            let mut number = 13;
+            let mut draw = |ctx: &egui::Context| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let response = match kind {
+                        "url" => ui.text_edit_singleline(&mut value),
+                        "css" => ui.text_edit_multiline(&mut value),
+                        _ => ui.add(egui::DragValue::new(&mut number)),
+                    };
+                    response.request_focus();
+                });
+            };
+            for _ in 0..2 {
+                let _ = ctx.run(Default::default(), &mut draw);
+            }
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![key(Key::Z, false)],
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(
+                        take_history_commands(ctx, false, false).is_empty(),
+                        "{kind}"
+                    );
+                    assert_eq!(
+                        ctx.input(|i| i
+                            .events
+                            .iter()
+                            .filter(|e| matches!(e, Event::Key { key: Key::Z, .. }))
+                            .count()),
+                        1
+                    );
+                    draw(ctx);
+                },
+            );
+        }
     }
 }

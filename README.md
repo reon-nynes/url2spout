@@ -23,6 +23,8 @@ Choose **Settings → Language → 简体中文** to switch immediately. The app
 4. Select **Start output**, then choose the displayed sender name in your Spout receiver. Use **Copy name** when configuring a receiver manually. In OBS, add a Spout2 Capture source using an installed Spout2 receiver plugin.
 5. **Hide preview** disables the in-app preview. **Pause all** freezes the published images while the pages continue running. **Stop output** releases a source. Enable close-to-tray in Settings to keep publishing after closing the window.
 
+**Undo** (Ctrl+Z) and **Redo** (Ctrl+Y or Ctrl+Shift+Z) follow applied property changes and completed preview resizes across all sources. Each command selects the source it affects. Hover over a button to see its target. Text fields and numeric editors keep their own typing shortcuts. Global history pauses during a dialog or resize drag. Replaying a URL change reloads that address and may reset page state. Saved properties survive a restart, while history starts empty.
+
 Hover over a source row to start, pause, resume or delete that source. Pausing freezes its published frame. Deleting asks for confirmation.
 
 Sources default to 1920 × 1080 at 24 fps. The status bar reports the active frame path and successful publication count. For a laptop with multiple GPUs, configure the receiving application to use the same adapter as the sender. Animated pages, canvas size and the number of active sources determine rendering cost.
@@ -35,6 +37,8 @@ The app saves settings in the current user's Local AppData folder under `url2spo
 2. 点击 **添加来源**，输入网址或选择本地 HTML 文件。在 **属性** 中设置输出尺寸、帧率、网页缩放和自定义 CSS，然后点击 **应用更改**。窗口较窄时，可从预览上方打开 **属性**。
 3. 拖动预览画面的任一角点可调整尺寸。按住 **Shift** 锁定原宽高比，按 **Esc** 取消。松开后自动保存尺寸、重新排版网页并更新同名 Spout 输出。
 4. 点击 **开始输出**，在接收软件中选择预览下方显示的 **Spout 发送端**。**隐藏预览** 仅关闭本地预览，**全部暂停** 会冻结所有活动输出。
+
+**撤销**（Ctrl+Z）和 **重做**（Ctrl+Y 或 Ctrl+Shift+Z）按时间顺序恢复所有来源已应用的属性更改和已完成的预览缩放。每次操作会选中对应的来源。将鼠标悬停在按钮上可查看目标来源。文本框和数字输入框保留自身的撤销与重做快捷键。打开对话框或拖动预览角点时，全局历史操作暂时禁用。恢复网址会重新加载网页，网页内部状态可能重置。重启后会保留已保存的属性，并清空撤销记录。
 
 将鼠标移到来源行可开始、暂停或恢复该来源的输出。点击垃圾桶并确认即可删除该来源。
 
