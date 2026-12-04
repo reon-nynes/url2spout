@@ -134,7 +134,7 @@ struct App {
     quitting: bool,
     resize_owner: Option<u64>,
     tool: ToolMode,
-    fallback_views: BTreeMap<(WorkspaceKey, String), ViewPair>,
+    fallback_views: BTreeMap<WorkspaceKey, BTreeMap<String, ViewPair>>,
     transform: transform::Transform,
     preview: Option<egui::TextureHandle>,
     placed: Option<(u64, PreviewPlacement)>,

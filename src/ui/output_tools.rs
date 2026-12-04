@@ -30,7 +30,8 @@ impl App {
         let pair = self.workspace.as_ref().map_or_else(
             || {
                 self.fallback_views
-                    .get(&(self.session.key.clone(), s.key.clone()))
+                    .get(&self.session.key)
+                    .and_then(|sources| sources.get(&s.key))
                     .copied()
                     .unwrap_or_default()
             },
@@ -60,7 +61,9 @@ impl App {
             w.set_views(&self.session.key, &s.key, pair);
         } else {
             self.fallback_views
-                .insert((self.session.key.clone(), s.key.clone()), pair);
+                .entry(self.session.key.clone())
+                .or_default()
+                .insert(s.key.clone(), pair);
         }
     }
 

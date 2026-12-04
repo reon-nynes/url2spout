@@ -393,6 +393,15 @@ impl App {
             if let Err(e) = w.set_last_project(&path) {
                 self.notice = e;
             }
+        } else if self.session.key != key {
+            match self.fallback_views.get(&self.session.key).cloned() {
+                Some(views) => {
+                    self.fallback_views.insert(key.clone(), views);
+                }
+                None => {
+                    self.fallback_views.remove(&key);
+                }
+            }
         }
         self.session.key = key;
         self.session.path = Some(path);
@@ -820,6 +829,27 @@ mod tests {
         app.resolve_prompt(Choice::Save, &ctx);
         assert_eq!(app.session.doc.sources[0].css, "applied");
         assert!(!app.session.is_dirty());
+    }
+
+    #[test]
+    fn output_tools_first_save_and_save_as_fork_views_without_workspace_storage() {
+        let (mut app, dir) = crate::ui::history_tests::fixture();
+        app.workspace = None;
+        let source = app.session.doc.sources[0].clone();
+        let pose = ViewPose {
+            center_uv: [0.3, 0.8],
+            zoom_over_fit: 2.,
+        };
+        let first = dir.path().join("A.url2spout");
+        app.navigate(&source, pose);
+        app.save_to(&first).unwrap();
+        assert_eq!(app.pose(&source), pose);
+        let copy = dir.path().join("B.url2spout");
+        app.save_to(&copy).unwrap();
+        assert_eq!(app.pose(&source), pose);
+        app.navigate(&source, ViewPose::default());
+        app.open_selection(Some(first), false, &egui::Context::default());
+        assert_eq!(app.pose(&source), pose);
     }
 
     #[test]
