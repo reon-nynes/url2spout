@@ -354,22 +354,16 @@ impl App {
                                     .find(|s| s.id == e.before.id)
                                     .map_or(e.before.label.as_str(), |s| s.label.as_str())
                             });
-                            let caption = label.map_or_else(
-                                || action.to_owned(),
-                                |label| format!("{action} {label}"),
+                            let hint = label.map_or_else(
+                                || format!("{action} ({chord})"),
+                                |label| format!("{action} {label} ({chord})"),
                             );
                             let enabled = entry.is_some()
                                 && !self.history_modal(ctx)
                                 && self.transform.pending_size().is_none()
                                 && !editing_text(ctx);
-                            let response = ui.add_enabled(
-                                enabled,
-                                egui::Button::new(format!(
-                                    "{} ({chord})",
-                                    caption.chars().take(18).collect::<String>()
-                                )),
-                            );
-                            if response.on_hover_text(caption).clicked() {
+                            let response = ui.add_enabled(enabled, egui::Button::new(action));
+                            if response.on_hover_text(hint).clicked() {
                                 self.run_history(dir);
                             }
                         }
