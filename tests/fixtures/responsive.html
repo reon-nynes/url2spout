@@ -1,0 +1,12 @@
+<!doctype html><meta charset=utf-8>
+<style>
+html,body{margin:0;background:transparent}
+#swatch{width:32px;height:32px;background:lime}
+@media(max-width:639px){#swatch{background:blue}}
+#motion{position:absolute;left:64px;top:0;width:16px;height:16px;background:red;animation:blink .3s steps(1) infinite}
+@keyframes blink{50%{background:blue}}
+</style><div id=swatch></div><div id=motion></div>
+<script>
+const report = () => fetch('/viewport/'+innerWidth).catch(()=>{});
+addEventListener('resize',report);report();
+</script>

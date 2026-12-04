@@ -36,7 +36,7 @@ extern "C" CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance, LPTSTR, int,
   HMODULE ui = LoadLibraryW(dll.c_str());
   using Run = int (*)(const Api *);
   auto run =
-      ui ? reinterpret_cast<Run>(GetProcAddress(ui, "url2spout_run_v2")) : nullptr;
+      ui ? reinterpret_cast<Run>(GetProcAddress(ui, "url2spout_run_v3")) : nullptr;
   int rc = run ? run(&browser_api) : 4;
   if (!run)
     MessageBoxW(nullptr, L"Could not load the Rust UI library.", L"url2spout",

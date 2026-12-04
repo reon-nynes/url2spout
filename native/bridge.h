@@ -22,4 +22,7 @@ struct Api {
   int (*preview)(uint64_t, uint32_t, uint32_t, uint8_t *);
   int (*clear_cache)();
   int (*navigate)(uint64_t, const char *);
+  void (*begin_resize)(uint64_t);
+  void (*offer_viewport)(uint64_t, uint32_t, uint32_t);
+  void (*end_resize)(uint64_t, uint32_t, uint32_t, int);
 };

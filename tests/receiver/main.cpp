@@ -7,6 +7,176 @@
 #include <thread>
 #include <vector>
 
+// One fixed-name receiver stays connected through every phase, including
+// resize.
+static int live(spoutDX &r, const char *name) {
+  using namespace std::chrono;
+  using clock = steady_clock;
+  const std::filesystem::path dir(std::getenv("URL2SPOUT_PROFILE"));
+  auto exists = [&](const char *f) { return std::filesystem::exists(dir / f); };
+  auto mark = [&](const char *f) { std::ofstream(dir / f).put('1'); };
+  std::ofstream log(dir / "live-receiver.csv");
+  log << "ms,name,width,height,frame,marker,phase\n";
+  std::vector<unsigned char> pixels(800 * 450 * 4);
+  int phase = 0, first = -1, frozen_marker = -1;
+  long frozen = -1;
+  // ReceiveImage maps its previous staging copy. Drain two copies after
+  // a publication barrier before taking the pixel baseline.
+  int drain = 2;
+  auto observed = clock::now(), start = observed;
+  const auto mutex_name = std::string(name) + "_SpoutAccessMutex";
+  HANDLE lock = nullptr;
+  while (clock::now() - start < seconds(40)) {
+    unsigned w = r.GetSenderWidth() == 500 ? 500 : 800;
+    bool received = r.ReceiveImage(pixels.data(), w, 450, false, false);
+    bool updated = r.IsUpdated();
+    if (phase && (!received || r.GetSenderIndex(name) < 0 ||
+                  std::string(r.GetSenderName()) != name))
+      return 21;
+    if (updated && phase &&
+        !((phase == 3 || phase == 7) && r.GetSenderWidth() == 500) &&
+        !((phase == 6 || phase == 9) && r.GetSenderWidth() == 800))
+      return 22;
+    if (received && !updated && w == r.GetSenderWidth() &&
+        r.GetSenderHeight() == 450) {
+      long frame = r.GetSenderFrame();
+      auto *swatch = pixels.data() + 4 * (w * 4 + 4);
+      int marker = pixels[4 * (w * 4 + 68)];
+      bool clear = pixels[4 * (w * 4 + 45) + 3] == 0;
+      bool wide = clear && swatch[1] == 255 && swatch[3] == 255 && w == 800;
+      bool narrow = clear && swatch[0] == 255 && swatch[3] == 255 && w == 500;
+      // Spout's first staging read after a handle change can be empty. Once
+      // opaque content arrives the breakpoint color must match its texture.
+      if (phase && swatch[3] == 255 && !wide && !narrow)
+        return 32;
+      log << duration_cast<milliseconds>(clock::now() - start).count() << ','
+          << r.GetSenderName() << ',' << w << ",450," << frame << ',' << marker
+          << ',' << phase << std::endl;
+      if (!phase && wide) {
+        if (first < 0)
+          first = marker;
+        else if (marker != first) {
+          mark("live-attached");
+          phase = 1;
+        }
+      }
+      if (phase == 1 && exists("live-arm")) {
+        if (!wide)
+          return 23;
+        if (frozen < 0 && drain > 0) {
+          --drain;
+          continue;
+        }
+        if (frozen < 0) {
+          frozen = frame;
+          frozen_marker = marker;
+          observed = clock::now();
+          mark("live-armed");
+        }
+        if (frozen != frame || frozen_marker != marker)
+          return 24;
+        if (exists("live-hold") &&
+            clock::now() - observed > milliseconds(400)) {
+          lock = OpenMutexA(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE,
+                            mutex_name.c_str());
+          if (!lock || WaitForSingleObject(lock, 1000) != WAIT_OBJECT_0)
+            return 25;
+          mark("live-locked");
+          phase = 2;
+        }
+      }
+      if (phase == 2 && exists("live-ended")) {
+        if (!wide || frame != frozen)
+          return 26;
+        if (!exists("live-unlocking")) {
+          std::this_thread::sleep_for(milliseconds(350));
+          mark("live-unlocking");
+        }
+        if (exists("live-unlock")) {
+          ReleaseMutex(lock);
+          CloseHandle(lock);
+          phase = 3;
+          first = -1;
+        }
+      }
+      if (phase == 3 && narrow) {
+        if (first < 0)
+          first = marker;
+        else if (marker != first) {
+          mark("live-small");
+          phase = 4;
+          frozen = -1;
+          drain = 2;
+        }
+      }
+      if (phase == 4 && exists("live-paused")) {
+        if (!narrow)
+          return 27;
+        if (frozen < 0 && drain > 0) {
+          --drain;
+          continue;
+        }
+        if (frozen < 0) {
+          frozen = frame;
+          frozen_marker = marker;
+          observed = clock::now();
+        }
+        if (frozen != frame || frozen_marker != marker)
+          return 28;
+        if (clock::now() - observed > milliseconds(400)) {
+          mark("live-frozen");
+          phase = 5;
+        }
+      }
+      if (phase == 5 && narrow &&
+          (frame > frozen || !r.IsFrameCountEnabled()) &&
+          marker != frozen_marker) {
+        mark("live-resumed");
+        phase = 6;
+      }
+      if (phase == 6 && wide) {
+        mark("live-undo");
+        phase = 7;
+      }
+      if (phase == 7 && narrow) {
+        mark("live-redo");
+        phase = 8;
+        frozen = -1;
+        drain = 2;
+      }
+      if (phase == 8 && exists("live-paused-commit")) {
+        if (!narrow)
+          return 30;
+        if (frozen < 0 && drain > 0) {
+          --drain;
+          continue;
+        }
+        if (frozen < 0) {
+          frozen = frame;
+          frozen_marker = marker;
+          observed = clock::now();
+        }
+        if (frame != frozen || marker != frozen_marker)
+          return 31;
+        if (clock::now() - observed > milliseconds(400)) {
+          mark("live-old-size");
+          phase = 9;
+          first = -1;
+        }
+      }
+      if (phase == 9 && wide) {
+        if (first < 0)
+          first = marker;
+        else if (marker != first) {
+          mark("live-complete");
+          return 0;
+        }
+      }
+    }
+    std::this_thread::sleep_for(milliseconds(10));
+  }
+  return 29;
+}
 int main(int argc, char **argv) {
   if (argc < 2 || argc > 3)
     return 2;
@@ -14,6 +184,8 @@ int main(int argc, char **argv) {
   receiver.SetReceiverName(argv[1]);
   if (!receiver.OpenDirectX11())
     return 3;
+  if (argc == 3 && std::string(argv[2]) == "live")
+    return live(receiver, argv[1]);
   if (argc == 3 && std::string(argv[2]) == "navigation") {
     const std::filesystem::path profile(std::getenv("URL2SPOUT_PROFILE"));
     std::vector<unsigned char> pixels(1920 * 1080 * 4);

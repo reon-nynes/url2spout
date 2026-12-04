@@ -1,4 +1,5 @@
 #include "bridge.h"
+#include "viewport_offers.h"
 
 #include "graphics.h"
 #include "include/cef_browser.h"
@@ -34,6 +35,7 @@ template <typename F> auto on_ui(F fn) -> decltype(fn()) {
     throw std::runtime_error("CEF UI thread unavailable");
   return result.get();
 }
+ViewportOffers offers;
 std::atomic<int> open_browsers{0};
 class Page final : public CefClient,
                    public CefRenderHandler,
@@ -50,6 +52,8 @@ public:
   float scale;
   bool pixel, paused = false, stopping = false, received = false,
               fallback_pending = false, load_failed = false;
+  unsigned committed_w = width, committed_h = height;
+  bool holding = false;
   bool retry_scheduled = false;
   uint64_t frames = 0;
   Graphics graphics;
@@ -65,7 +69,7 @@ public:
       throw std::runtime_error("Chromium rejected offscreen browser creation");
   }
   void publish() {
-    if (retry_scheduled || stopping || paused || !received)
+    if (retry_scheduled || stopping || holding || paused || !received)
       return;
     if (graphics.publish(width, height)) {
       ++frames;
@@ -162,8 +166,9 @@ public:
     if (!pixel && !load_failed) {
       CefRefPtr<Page> self(this);
       CefPostDelayedTask(TID_UI, new Action([self, b] {
-                           if (!self->stopping && !self->received &&
-                               self->browser && b->IsSame(self->browser))
+                           if (!self->stopping && !self->holding &&
+                               !self->received && self->browser &&
+                               b->IsSame(self->browser))
                              self->fallback(b, "Accelerated paint unavailable");
                          }),
                          3000);
@@ -225,6 +230,17 @@ public:
     };
     return matches(width, w) && matches(height, h);
   }
+  void viewport(unsigned w, unsigned h) {
+    width = w;
+    height = h;
+    received = false;
+    if (browser) {
+      auto host = browser->GetHost();
+      host->NotifyScreenInfoChanged();
+      host->WasResized();
+      host->Invalidate(PET_VIEW);
+    }
+  }
   void info(Stats &s) {
     s = {};
     s.frames = frames;
@@ -261,6 +277,7 @@ void stop(Page &p) {
     p.browser->GetHost()->CloseBrowser(true);
 }
 void close(uint64_t id) {
+  offers.take(id);
   on_ui([=] {
     auto it = pages.find(id);
     if (it != pages.end()) {
@@ -324,8 +341,8 @@ void resize(uint64_t id, unsigned w, unsigned h, unsigned fps, float scale) {
     auto p = pages.at(id);
     if (p->width != w || p->height != h || p->scale != scale)
       p->received = false;
-    p->width = w;
-    p->height = h;
+    p->committed_w = p->width = w;
+    p->committed_h = p->height = h;
     p->fps = fps;
     p->scale = scale;
     if (p->browser) {
@@ -335,6 +352,39 @@ void resize(uint64_t id, unsigned w, unsigned h, unsigned fps, float scale) {
       host->WasResized();
       host->Invalidate(PET_VIEW);
     }
+  });
+}
+void begin_resize(uint64_t id) {
+  offers.take(id);
+  on_ui([=] {
+    if (auto it = pages.find(id); it != pages.end())
+      it->second->holding = true;
+  });
+}
+void offer_viewport(uint64_t id, unsigned w, unsigned h) {
+  if (!offers.put(id, w, h))
+    return;
+  if (!CefPostTask(TID_UI, new Action([id] {
+                     auto size = offers.take(id);
+                     auto it = pages.find(id);
+                     if (size && it != pages.end() && it->second->holding)
+                       it->second->viewport(size->first, size->second);
+                   })))
+    offers.take(id);
+}
+void end_resize(uint64_t id, unsigned w, unsigned h, int commit) {
+  offers.take(id);
+  on_ui([=] {
+    auto it = pages.find(id);
+    if (it == pages.end() || !it->second->holding)
+      return;
+    auto p = it->second;
+    if (commit) {
+      p->committed_w = w;
+      p->committed_h = h;
+    }
+    p->viewport(p->committed_w, p->committed_h);
+    p->holding = false;
   });
 }
 void stats(uint64_t id, Stats *out) {
@@ -363,8 +413,10 @@ int clear_cache() {
   return result.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
 }
 } // namespace
-extern const Api browser_api = {open,   close, pause,   reload,     style,
-                         resize, stats, preview, clear_cache, navigate};
+extern const Api browser_api = {
+    open,         close,          pause,     reload,      style,
+    resize,       stats,          preview,   clear_cache, navigate,
+    begin_resize, offer_viewport, end_resize};
 void close_all_browsers() {
   on_ui([] {
     for (auto &item : pages)

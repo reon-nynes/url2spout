@@ -46,7 +46,11 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
     if kind == "Profile" && (api.clear_cache)() == 0 {
         return Err("Could not clear cache with zero sources".into());
     }
-    if kind == "LiveResize" { a.canvas.width=800; a.canvas.height=450; }
+    if kind == "LiveResize" {
+        a.canvas.width = 800;
+        a.canvas.height = 450;
+        a.address = format!("{}/responsive", std::env::var("URL2SPOUT_ORIGIN").unwrap());
+    }
     runtime.start(&a, true)?;
     std::fs::write(profile.join("step"), "waiting for first paint").map_err(|e| e.to_string())?;
     wait_for_start("first moving local frame", || api.snapshot(1).frames >= 3).map_err(|why| {
@@ -64,23 +68,54 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         mark("watch-live")?;
         ack("live-attached")?;
         (api.begin_resize)(1);
-        (api.offer_viewport)(1,500,450);
-        let frozen=api.snapshot(1).frames;
+        let frozen = api.snapshot(1).frames;
+        mark("live-arm")?;
+        ack("live-armed")?;
+        (api.offer_viewport)(1, 500, 450);
+        ack("viewport-500")?;
         mark("live-hold")?;
         ack("live-locked")?;
-        (api.end_resize)(1,500,450,1);
+        (api.end_resize)(1, 500, 450, 1);
         mark("live-ended")?;
         ack("live-unlocking")?;
-        if api.snapshot(1).frames != frozen { return Err("Published under receiver lock".into()); }
+        if api.snapshot(1).frames != frozen {
+            return Err("Published under receiver lock".into());
+        }
         mark("live-unlock")?;
         ack("live-small")?;
-        runtime.set_paused(1,true);
+        std::fs::remove_file(profile.join("viewport-800")).map_err(|e| e.to_string())?;
+        runtime.set_paused(1, true);
+        let paused_frames = api.snapshot(1).frames;
         (api.begin_resize)(1);
-        (api.offer_viewport)(1,800,450);
-        (api.end_resize)(1,500,450,0);
+        (api.offer_viewport)(1, 800, 450);
+        ack("viewport-800")?;
+        std::fs::remove_file(profile.join("viewport-500")).map_err(|e| e.to_string())?;
+        (api.end_resize)(1, 500, 450, 0);
+        ack("viewport-500")?;
         mark("live-paused")?;
         ack("live-frozen")?;
-        runtime.set_paused(1,false);
+        if api.snapshot(1).frames != paused_frames {
+            return Err("Paused sender advanced".into());
+        }
+        runtime.set_paused(1, false);
+        ack("live-resumed")?;
+        let mut small = a.clone();
+        small.canvas.width = 500;
+        runtime.apply(&small, &a, true)?;
+        ack("live-undo")?;
+        runtime.apply(&a, &small, true)?;
+        ack("live-redo")?;
+        runtime.set_paused(1, true);
+        let paused = api.snapshot(1).frames;
+        (api.begin_resize)(1);
+        (api.offer_viewport)(1, 800, 450);
+        (api.end_resize)(1, 800, 450, 1);
+        mark("live-paused-commit")?;
+        ack("live-old-size")?;
+        if api.snapshot(1).frames != paused {
+            return Err("Paused commit published a frame".into());
+        }
+        runtime.set_paused(1, false);
         ack("live-complete")?;
     }
     if kind == "DeviceRecovery" {

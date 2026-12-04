@@ -23,6 +23,12 @@ class Handler(BaseHTTPRequestHandler):
                     b"function tick(time=0){marker.style.background=Math.floor(time/100)%2?'red':'blue';"
                     b"requestAnimationFrame(tick)}tick()</script>")
             kind, cache = "text/html", "no-store"
+        elif self.path == "/responsive":
+            data = (Path(__file__).parents[1] / "fixtures" / "responsive.html").read_bytes()
+            kind, cache = "text/html", "no-store"
+        elif self.path in ("/viewport/500","/viewport/800"):
+            (directory / ("viewport-" + self.path.rsplit("/",1)[1])).touch()
+            data, kind, cache = b"", "text/plain", "no-store"
         elif self.path == "/counter":
             data = (Path(__file__).parents[1] / "fixtures" / "counter.html").read_bytes()
             kind, cache = "text/html", "no-store"

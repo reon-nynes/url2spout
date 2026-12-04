@@ -1,4 +1,4 @@
-param([ValidateSet('GpuOverlay','PixelOverlay','Fallback','DeviceRecovery','Lifecycle','Profile')][string]$Case='GpuOverlay',[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'target/webview2-verification'))
+param([ValidateSet('GpuOverlay','PixelOverlay','Fallback','DeviceRecovery','Lifecycle','Profile','LiveResize')][string]$Case='GpuOverlay',[ValidateSet('GpuOverlay','PixelOverlay')][string]$LiveFrameMode='GpuOverlay',[string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) 'target/webview2-verification'))
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $app=Join-Path $AppDir 'url2spout.exe'
@@ -11,9 +11,10 @@ $name='Url2spoutTest-'+[Guid]::NewGuid().ToString('N').Substring(0,8)
 $env:URL2SPOUT_PROFILE=$testProfile
 $env:URL2SPOUT_TEST_FILE=(Resolve-Path (Join-Path $root 'tests/fixtures/overlay.html')).Path
 $env:URL2SPOUT_TEST_NAME=$name
-$env:URL2SPOUT_FRAME_MODE=$Case
+$env:URL2SPOUT_FRAME_MODE=if($Case -eq 'LiveResize'){$LiveFrameMode}else{$Case}
 $isCef=Test-Path (Join-Path $AppDir 'libcef.dll')
 if($isCef -and $Case -eq 'DeviceRecovery'){throw 'DeviceRecovery exercises the WebView2 device-removal handler.'}
+if($Case -eq 'LiveResize'){$env:URL2SPOUT_TEST_FILE=(Resolve-Path (Join-Path $root 'tests/fixtures/responsive.html')).Path}
 $server=$null
 function Run-Checks([string]$mode) {
     $env:URL2SPOUT_CASE=$mode
@@ -26,6 +27,10 @@ function Run-Checks([string]$mode) {
     try {
         $watch=[Diagnostics.Stopwatch]::StartNew()
         while (!(Test-Path "$testProfile/ready") -and !$p.HasExited -and $watch.Elapsed.TotalSeconds -lt 120){
+            if((Test-Path "$testProfile/watch-live") -and !(Test-Path "$testProfile/live-complete")){
+                & $probe $name 'live'
+                if($LASTEXITCODE){throw "Live receiver assertion $LASTEXITCODE, profile at $testProfile"}
+            }
             if((Test-Path "$testProfile/watch-navigation") -and !(Test-Path "$testProfile/nav-resumed")){
                 $suffix=[IO.File]::ReadAllText("$testProfile/watch-navigation")
                 & $probe $suffix 'navigation'
@@ -45,7 +50,9 @@ function Run-Checks([string]$mode) {
         }
         if (Test-Path "$testProfile/failure") {throw (Get-Content "$testProfile/failure" -Raw)}
         if (!(Test-Path "$testProfile/ready")){throw "Sender did not become ready (exit $($p.ExitCode))"}
-        & $probe $name
+        if($mode -eq 'LiveResize'){
+            if(!(Test-Path "$testProfile/live-complete")){throw 'Missing provisional resize verification'}
+        }else{ & $probe $name }
         if ($LASTEXITCODE) {throw "Receiver check failed, profile at $testProfile"}
         $statusFile=Join-Path $testProfile 'sender-status.txt'
         $deadline=(Get-Date).AddSeconds(5)
@@ -55,7 +62,7 @@ function Run-Checks([string]$mode) {
             Start-Sleep -Milliseconds 50
         } while((Get-Date) -lt $deadline -and !$p.HasExited)
         if(!$status){throw "$mode returned no sender status"}
-        $expected=if($mode -in 'PixelOverlay','Fallback'){2}else{1}
+        $expected=if($mode -in 'PixelOverlay','Fallback' -or ($mode -eq 'LiveResize' -and $LiveFrameMode -eq 'PixelOverlay')){2}else{1}
         if($status -notlike "path=$expected *"){throw "Unexpected delivery: $status"}
         Write-Output "$mode | $status"
     } finally {
@@ -65,7 +72,7 @@ function Run-Checks([string]$mode) {
     if ($p.ExitCode -ne 0){throw "App exited $($p.ExitCode)"}
 }
 try {
-    if($Case -in 'Lifecycle','Profile'){
+    if($Case -in 'Lifecycle','Profile','LiveResize'){
         $server=Start-Process python -ArgumentList ('"'+(Join-Path $root 'tests/support/server.py')+'"'),('"'+$testProfile+'"') -WindowStyle Hidden -PassThru
         $watch=[Diagnostics.Stopwatch]::StartNew()
         while (!(Test-Path "$testProfile/origin") -and !$server.HasExited -and $watch.Elapsed.TotalSeconds -lt 10){Start-Sleep -Milliseconds 100}

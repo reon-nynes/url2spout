@@ -55,6 +55,9 @@ pub struct Api {
     preview: extern "C" fn(u64, u32, u32, *mut u8) -> i32,
     pub clear_cache: extern "C" fn() -> i32,
     navigate_page: extern "C" fn(u64, *const c_char) -> i32,
+    pub begin_resize: extern "C" fn(u64),
+    pub offer_viewport: extern "C" fn(u64, u32, u32),
+    pub end_resize: extern "C" fn(u64, u32, u32, i32),
 }
 impl Api {
     pub fn start(&self, s: &Source, transparent: bool) -> Result<Stats, String> {
@@ -112,6 +115,9 @@ pub(crate) mod test_backend {
 
     #[derive(Debug, PartialEq)]
     pub(crate) enum Event {
+        Begin(u64),
+        Offer(u64, u32, u32),
+        End(u64, u32, u32, i32),
         Open(u64),
         Close(u64),
         Navigate(u64, String),
@@ -146,12 +152,24 @@ pub(crate) mod test_backend {
         preview: no_preview,
         clear_cache: no_clear,
         navigate_page,
+        begin_resize,
+        offer_viewport,
+        end_resize,
     };
 
     extern "C" fn navigate_page(id: u64, url: *const c_char) -> i32 {
         let url = unsafe { std::ffi::CStr::from_ptr(url) }.to_str().unwrap();
         EVENTS.with_borrow_mut(|events| events.push(Event::Navigate(id, url.to_owned())));
         (url != "https://reject.example/").into()
+    }
+    extern "C" fn begin_resize(id: u64) {
+        EVENTS.with_borrow_mut(|e| e.push(Event::Begin(id)));
+    }
+    extern "C" fn offer_viewport(id: u64, w: u32, h: u32) {
+        EVENTS.with_borrow_mut(|e| e.push(Event::Offer(id, w, h)));
+    }
+    extern "C" fn end_resize(id: u64, w: u32, h: u32, c: i32) {
+        EVENTS.with_borrow_mut(|e| e.push(Event::End(id, w, h, c)));
     }
     extern "C" fn no_pause(_: u64, _: i32) {}
     extern "C" fn no_reload(_: u64) {}

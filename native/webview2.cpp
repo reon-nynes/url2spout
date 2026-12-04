@@ -1,6 +1,7 @@
 #include "bridge.h"
 #include "graphics.h"
 #include "snapshot.h"
+#include "viewport_offers.h"
 #include <DispatcherQueue.h>
 #include <WebView2.h>
 #include <chrono>
@@ -34,6 +35,7 @@ Compositor compositor{nullptr};
 ComPtr<ICoreWebView2Environment3> environment;
 ComPtr<IWICImagingFactory> imaging;
 fs::path profile;
+ViewportOffers offers;
 uint64_t next_generation = 0;
 struct Page;
 std::map<uint64_t, std::shared_ptr<Page>> pages;
@@ -55,6 +57,8 @@ struct Page : std::enable_shared_from_this<Page> {
   const uint64_t id;
   uint64_t generation = 0, frames = 0, revision = 0;
   unsigned w, h, fps, retries = 0;
+  unsigned committed_w = w, committed_h = h;
+  bool holding = false;
   double scale;
   std::wstring url, js;
   bool stopped = false, paused = false, pending = false, pixel = false,
@@ -202,6 +206,8 @@ struct Page : std::enable_shared_from_this<Page> {
     deadline = {};
   }
   void start_capture() {
+    if (holding)
+      return;
     have_capture = false;
     capture_start = Clock::now();
     if (pixel)
@@ -271,8 +277,8 @@ struct Page : std::enable_shared_from_this<Page> {
   }
   void resize(unsigned width, unsigned height, unsigned rate, double dpr) {
     ++revision;
-    w = width;
-    h = height;
+    committed_w = w = width;
+    committed_h = h = height;
     fps = rate;
     scale = dpr;
     pending = false;
@@ -285,7 +291,7 @@ struct Page : std::enable_shared_from_this<Page> {
   }
   void publish() {
     auto now = Clock::now();
-    if (paused || !pending || now < deadline)
+    if (holding || paused || !pending || now < deadline)
       return;
     if (gpu->publish(w, h)) {
       ++frames;
@@ -366,6 +372,8 @@ struct Page : std::enable_shared_from_this<Page> {
   }
   Clock::time_point next_device_check{};
   void tick() {
+    if (holding)
+      return;
     auto now = Clock::now();
     if (recovering) {
       if (now < retry_at)
@@ -530,6 +538,7 @@ void remove_page(uint64_t id) {
     KillTimer(host, 1);
 }
 void close_page(uint64_t id) {
+  offers.take(id);
   on_sta([=] { remove_page(id); });
 }
 void pause_page(uint64_t id, int pause) {
@@ -567,6 +576,50 @@ void style_page(uint64_t id, const char *js) {
     p.js = to_hstring(js);
     if (p.web)
       check_hresult(p.web->ExecuteScript(p.js.c_str(), nullptr));
+  });
+}
+void begin_resize(uint64_t id) {
+  offers.take(id);
+  with_page(id, [](Page &p) {
+    if (p.holding)
+      return;
+    p.holding = true;
+    ++p.revision;
+    p.stop_capture();
+  });
+}
+void offer_viewport(uint64_t id, unsigned w, unsigned h) {
+  if (!offers.put(id, w, h))
+    return;
+  auto *command = new std::function<void()>([id] {
+    auto size = offers.take(id);
+    auto it = pages.find(id);
+    if (!size || it == pages.end() || !it->second->holding)
+      return;
+    auto &p = *it->second;
+    p.w = size->first;
+    p.h = size->second;
+    try {
+      if (p.controller)
+        p.set_bounds();
+    } catch (...) {
+      p.handle_failure(problem());
+    }
+  });
+  if (!PostMessageW(host, command_message, 0,
+                    reinterpret_cast<LPARAM>(command))) {
+    delete command;
+    offers.take(id);
+  }
+}
+void end_resize(uint64_t id, unsigned w, unsigned h, int commit) {
+  offers.take(id);
+  with_page(id, [=](Page &p) {
+    if (!p.holding)
+      return;
+    p.holding = false;
+    p.resize(commit ? w : p.committed_w, commit ? h : p.committed_h, p.fps,
+             p.scale);
   });
 }
 void resize_page(uint64_t id, unsigned w, unsigned h, unsigned fps,
@@ -644,8 +697,10 @@ int cache() {
   return SUCCEEDED(hr) && result.wait_for(15s) == std::future_status::ready &&
          result.get();
 }
-const Api api = {open_page,   close_page, pause_page, reload_page, style_page,
-                 resize_page, stats,      preview,    cache, navigate_page};
+const Api api = {open_page,  close_page,    pause_page,   reload_page,
+                 style_page, resize_page,   stats,        preview,
+                 cache,      navigate_page, begin_resize, offer_viewport,
+                 end_resize};
 
 void browser_thread(HINSTANCE instance, std::promise<std::string> ready) {
   bool started = false;
@@ -725,7 +780,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (!ui)
       throw_last_error();
     auto run = reinterpret_cast<int (*)(const Api *)>(
-        GetProcAddress(ui, "url2spout_run_v2"));
+        GetProcAddress(ui, "url2spout_run_v3"));
     if (!run)
       throw_last_error();
     std::promise<std::string> ready;

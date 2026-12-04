@@ -180,14 +180,23 @@ void Graphics::scale(ID3D11Texture2D *src, ID3D11Texture2D *dst) {
 bool Sender::try_send(ID3D11Texture2D *image) {
   D3D11_TEXTURE2D_DESC desc{};
   image->GetDesc(&desc);
-  if (!CheckSender(desc.Width, desc.Height, desc.Format))
+  // CheckSender replaces and advertises the shared texture on size changes.
+  // Hold the existing texture mutex until the replacement contains valid
+  // pixels.
+  ComPtr<ID3D11Texture2D> locked = m_pSharedTexture;
+  if (locked && !frame.CheckTextureAccess(locked.Get()))
+    return false;
+  if (!CheckSender(desc.Width, desc.Height, desc.Format)) {
+    if (locked)
+      frame.AllowTextureAccess(locked.Get());
     throw std::runtime_error("Spout could not register or resize the sender");
-  if (!frame.CheckTextureAccess(m_pSharedTexture))
+  }
+  if (!locked && !frame.CheckTextureAccess(m_pSharedTexture))
     return false;
   m_pImmediateContext->CopyResource(m_pSharedTexture, image);
   m_pImmediateContext->Flush();
   frame.SetNewFrame();
-  frame.AllowTextureAccess(m_pSharedTexture);
+  frame.AllowTextureAccess(locked ? locked.Get() : m_pSharedTexture);
   check(m_pd3dDevice->GetDeviceRemovedReason(), "Publish on sender adapter");
   return true;
 }

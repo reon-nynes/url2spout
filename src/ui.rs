@@ -117,6 +117,7 @@ struct App {
     tray: Option<Tray>,
     hidden: bool,
     quitting: bool,
+    resize_owner: Option<u64>,
     transform: transform::Transform,
     preview: Option<egui::TextureHandle>,
     last_preview: Option<(u64, u64)>,
@@ -177,6 +178,7 @@ impl App {
             tray: None,
             hidden: false,
             quitting: false,
+            resize_owner: None,
             transform: transform::Transform::default(),
             preview: None,
             last_preview: None,
@@ -220,7 +222,31 @@ impl App {
             }
         }
     }
+    fn cancel_resize(&mut self) {
+        self.transform.cancel();
+        if let Some(id) = self.resize_owner.take() {
+            if self.runtime.active.contains_key(&id) {
+                (self.runtime.api.end_resize)(id, 0, 0, 0);
+            }
+        }
+    }
+    fn gesture(&mut self, id: u64, event: transform::Gesture) {
+        use transform::Gesture::*;
+        match event {
+            Begin if self.runtime.active.contains_key(&id) => {
+                self.resize_owner = Some(id);
+                (self.runtime.api.begin_resize)(id);
+            }
+            Update([w, h]) if self.resize_owner == Some(id) => {
+                (self.runtime.api.offer_viewport)(id, w, h)
+            }
+            Commit(size) => self.resize_from_preview(id, size),
+            Cancel => self.cancel_resize(),
+            _ => {}
+        }
+    }
     fn select(&mut self, id: Option<u64>) {
+        self.cancel_resize();
         self.transform = transform::Transform::default();
         self.selected = id;
         if let Some(source) = self.config.sources.iter().find(|s| Some(s.id) == id) {
@@ -234,6 +260,9 @@ impl App {
         self.delete_target = None;
     }
     fn toggle(&mut self, id: u64) {
+        if self.selected == Some(id) {
+            self.cancel_resize();
+        }
         if self.runtime.active.contains_key(&id) {
             self.runtime.stop(id);
         } else if let Some(s) = self.config.sources.iter().find(|s| s.id == id) {
@@ -247,6 +276,7 @@ impl App {
         }
     }
     fn apply(&mut self) {
+        self.cancel_resize();
         let Some(next) = self.selected.and_then(|id| self.drafts.get(&id)).cloned() else {
             return;
         };
@@ -269,6 +299,7 @@ impl App {
         next.canvas.width = width;
         next.canvas.height = height;
         if let Err(error) = self.commit_source(next, true) {
+            self.cancel_resize();
             self.notice = error;
         }
     }
@@ -279,11 +310,25 @@ impl App {
             .iter_mut()
             .find(|s| s.id == next.id)
             .ok_or("The source no longer exists.")?;
+        let ending = self.resize_owner == Some(next.id);
+        if ending {
+            // A gesture changes dimensions only. Validate before releasing the hold.
+            next.validate()?;
+            self.resize_owner = None;
+            (self.runtime.api.end_resize)(
+                next.id,
+                next.canvas.width,
+                next.canvas.height,
+                (*current != next).into(),
+            );
+        }
         if *current == next {
             return Ok(());
         }
-        self.runtime
-            .apply(current, &next, self.config.transparent)?;
+        if !ending {
+            self.runtime
+                .apply(current, &next, self.config.transparent)?;
+        }
         let before = std::mem::replace(current, next);
         if let Some(draft) = self.drafts.get_mut(&before.id) {
             merge_replayed(draft, &before, current);
@@ -299,6 +344,7 @@ impl App {
         Ok(())
     }
     fn replay(&mut self, dir: Direction) -> Result<(), String> {
+        self.cancel_resize();
         let entry = self.history.peek(dir).ok_or("No history entry.")?;
         let next = match dir {
             Direction::Undo => &entry.before,
@@ -777,8 +823,8 @@ impl App {
                     );
                 }
                 transform::paint(ui, area, rect);
-                if let Some(transform::Gesture::Commit(size)) = gestures.last().copied() {
-                    self.resize_from_preview(s.id, size);
+                for event in gestures {
+                    self.gesture(s.id, event);
                     ctx.request_repaint();
                 }
             });
@@ -840,6 +886,9 @@ impl App {
                         }
                         if ui.button(l.t("Delete source", "删除来源")).clicked() {
                             self.delete_target = None;
+                            if self.selected == Some(id) {
+                                self.cancel_resize();
+                            }
                             self.runtime.stop(id);
                             self.config.sources.retain(|s| s.id != id);
                             self.drafts.remove(&id);
@@ -960,10 +1009,16 @@ impl eframe::App for App {
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            self.cancel_resize();
             self.hidden = true;
             self.transform = transform::Transform::default();
             self.preview = None;
             self.last_preview = None;
+        }
+        if ctx.input(|i| {
+            !i.focused || i.viewport().minimized.unwrap_or(false) || i.viewport().close_requested()
+        }) {
+            self.cancel_resize();
         }
         if self.hidden {
             return;
@@ -1047,6 +1102,7 @@ impl eframe::App for App {
         }
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.cancel_resize();
         self.config.last_running = self.runtime.active.keys().copied().collect();
         self.save();
     }
@@ -1144,6 +1200,7 @@ mod history_tests {
             tray: None,
             hidden: false,
             quitting: false,
+            resize_owner: None,
             transform: transform::Transform::default(),
             preview: None,
             last_preview: None,
@@ -1190,7 +1247,9 @@ mod history_tests {
         let (mut app, _dir) = fixture();
         app.runtime.start(&app.config.sources[1], true).unwrap();
         app.select(Some(2));
-        app.resize_from_preview(2, [1280, 720]);
+        app.gesture(2, transform::Gesture::Begin);
+        app.gesture(2, transform::Gesture::Update([1280, 720]));
+        app.gesture(2, transform::Gesture::Commit([1280, 720]));
         app.resize_from_preview(2, [1280, 720]);
         app.select(Some(1));
 
@@ -1205,12 +1264,54 @@ mod history_tests {
                 events,
                 &[
                     Event::Open(2),
-                    Event::Resize(2, 1280, 720),
+                    Event::Begin(2),
+                    Event::Offer(2, 1280, 720),
+                    Event::End(2, 1280, 720, 1),
                     Event::Resize(2, 1920, 1080)
                 ]
             );
         });
         assert!(app.replay(Undo).is_err());
+    }
+
+    #[test]
+    fn canceled_and_rejected_gestures_release_the_owner_without_saving() {
+        let (mut app, _dir) = fixture();
+        app.runtime.start(&app.config.sources[0], true).unwrap();
+        app.gesture(1, transform::Gesture::Begin);
+        app.select(Some(2));
+        app.select(Some(1));
+        app.gesture(1, transform::Gesture::Begin);
+        app.gesture(1, transform::Gesture::Commit([0, 0]));
+        assert!(!app.notice.is_empty());
+        assert_eq!(app.save_attempts, 0);
+        assert!(app.history.peek(Undo).is_none());
+        EVENTS.with_borrow(|events| {
+            assert_eq!(
+                events,
+                &[
+                    Event::Open(1),
+                    Event::Begin(1),
+                    Event::End(1, 0, 0, 0),
+                    Event::Begin(1),
+                    Event::End(1, 0, 0, 0)
+                ]
+            )
+        });
+    }
+    #[test]
+    fn stopped_gesture_only_saves_configuration() {
+        let (mut app, _dir) = fixture();
+        app.gesture(1, transform::Gesture::Begin);
+        app.gesture(1, transform::Gesture::Update([500, 450]));
+        app.gesture(1, transform::Gesture::Commit([500, 450]));
+        assert_eq!(app.save_attempts, 1);
+        assert_eq!(
+            Config::load(&app.file).unwrap().sources[0].canvas.width,
+            500
+        );
+        assert!(app.history.peek(Undo).is_some());
+        EVENTS.with_borrow(|events| assert!(events.is_empty()));
     }
 
     #[test]
