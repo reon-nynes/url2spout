@@ -293,6 +293,25 @@ void reload(uint64_t id) {
     }
   });
 }
+int navigate(uint64_t id, const char *url) {
+  try {
+    return on_ui([=] {
+      auto p = pages.at(id);
+      if (!p->browser || p->stopping)
+        return 0;
+      auto frame = p->browser->GetMainFrame();
+      if (!frame || !frame->IsValid())
+        return 0;
+      frame->LoadURL(url);
+      p->url = url;
+      p->error.clear();
+      p->load_failed = false;
+      return 1;
+    });
+  } catch (...) {
+    return 0;
+  }
+}
 void style(uint64_t id, const char *js) {
   on_ui([=] {
     auto p = pages.at(id);
@@ -345,7 +364,7 @@ int clear_cache() {
 }
 } // namespace
 extern const Api browser_api = {open,   close, pause,   reload,     style,
-                         resize, stats, preview, clear_cache};
+                         resize, stats, preview, clear_cache, navigate};
 void close_all_browsers() {
   on_ui([] {
     for (auto &item : pages)

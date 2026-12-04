@@ -1220,6 +1220,31 @@ mod history_tests {
     }
 
     #[test]
+    fn rejected_navigation_keeps_active_source_and_configuration() {
+        let (mut app, _dir) = fixture();
+        let old = app.config.sources[0].clone();
+        app.runtime.start(&old, true).unwrap();
+        app.runtime.set_paused(old.id, true);
+        let draft = app.drafts.get_mut(&old.id).unwrap();
+        draft.address = "https://reject.example/".into();
+        draft.canvas.width = 720;
+        app.apply();
+        assert!(app.notice.contains("could not accept"));
+        assert!(app.config.sources[0] == old);
+        assert_eq!(app.save_attempts, 0);
+        assert!(app.runtime.active[&old.id].paused);
+        EVENTS.with_borrow(|events| {
+            assert_eq!(
+                events,
+                &[
+                    Event::Open(old.id),
+                    Event::Navigate(old.id, "https://reject.example/".into())
+                ]
+            )
+        });
+    }
+
+    #[test]
     fn replay_rejected_when_local_file_is_missing_can_be_retried() {
         let (mut app, dir) = fixture();
         let file = dir.path().join("page.html");
@@ -1247,7 +1272,13 @@ mod history_tests {
             "https://edited.example"
         );
         EVENTS.with_borrow(|events| {
-            assert_eq!(events, &[Event::Open(1), Event::Close(1), Event::Open(1)]);
+            assert_eq!(
+                events,
+                &[
+                    Event::Open(1),
+                    Event::Navigate(1, "https://edited.example/".into())
+                ]
+            );
         });
 
         std::fs::write(&file, "<p>Test</p>").unwrap();

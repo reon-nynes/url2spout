@@ -54,6 +54,7 @@ pub struct Api {
     stats: extern "C" fn(u64, *mut Stats),
     preview: extern "C" fn(u64, u32, u32, *mut u8) -> i32,
     pub clear_cache: extern "C" fn() -> i32,
+    navigate_page: extern "C" fn(u64, *const c_char) -> i32,
 }
 impl Api {
     pub fn start(&self, s: &Source, transparent: bool) -> Result<Stats, String> {
@@ -79,6 +80,16 @@ impl Api {
         }
         Ok(stats)
     }
+    pub fn navigate(&self, s: &Source) -> Result<(), String> {
+        let url = CString::new(s.location()?).map_err(|_| "Invalid address")?;
+        if (self.navigate_page)(s.id, url.as_ptr()) == 0 {
+            return Err(
+                "The browser could not accept the new address. The source was left unchanged."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
     pub fn snapshot(&self, id: u64) -> Stats {
         let mut stats = Stats::default();
         (self.stats)(id, &mut stats);
@@ -103,6 +114,7 @@ pub(crate) mod test_backend {
     pub(crate) enum Event {
         Open(u64),
         Close(u64),
+        Navigate(u64, String),
         Resize(u64, u32, u32),
     }
 
@@ -133,8 +145,14 @@ pub(crate) mod test_backend {
         stats: no_stats,
         preview: no_preview,
         clear_cache: no_clear,
+        navigate_page,
     };
 
+    extern "C" fn navigate_page(id: u64, url: *const c_char) -> i32 {
+        let url = unsafe { std::ffi::CStr::from_ptr(url) }.to_str().unwrap();
+        EVENTS.with_borrow_mut(|events| events.push(Event::Navigate(id, url.to_owned())));
+        (url != "https://reject.example/").into()
+    }
     extern "C" fn no_pause(_: u64, _: i32) {}
     extern "C" fn no_reload(_: u64) {}
     extern "C" fn no_style(_: u64, _: *const c_char) {}

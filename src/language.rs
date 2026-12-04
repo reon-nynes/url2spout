@@ -34,6 +34,7 @@ impl Language {
 }
 
 const DIAGNOSTICS: &[(&str, &str)] = &[
+    ("The browser could not accept the new address. The source was left unchanged.", "浏览器无法打开新地址。来源设置未更改。"),
     ("Invalid address", "无效的网址"),
     ("Invalid sender name", "无效的发送端名称"),
     ("Invalid CSS", "无效的 CSS"),

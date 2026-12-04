@@ -21,4 +21,5 @@ struct Api {
   void (*stats)(uint64_t, Stats *);
   int (*preview)(uint64_t, uint32_t, uint32_t, uint8_t *);
   int (*clear_cache)();
+  int (*navigate)(uint64_t, const char *);
 };

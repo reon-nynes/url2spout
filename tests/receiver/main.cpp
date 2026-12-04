@@ -1,6 +1,9 @@
 #include "SpoutDX.h"
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <thread>
 #include <vector>
 
@@ -11,6 +14,31 @@ int main(int argc, char **argv) {
   receiver.SetReceiverName(argv[1]);
   if (!receiver.OpenDirectX11())
     return 3;
+  if (argc == 3 && std::string(argv[2]) == "navigation") {
+    const std::filesystem::path profile(std::getenv("URL2SPOUT_PROFILE"));
+    std::vector<unsigned char> pixels(1920 * 1080 * 4);
+    unsigned phase = 0;
+    const char *markers[] = {"nav-attached", "nav-edited", "nav-restored"};
+    auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(18);
+    while (std::chrono::steady_clock::now() < limit) {
+      bool received = receiver.ReceiveImage(pixels.data(), 1920, 1080, false, false);
+      bool updated = receiver.IsUpdated();
+      if (phase && (!received || updated || receiver.GetSenderIndex(argv[1]) < 0))
+        return 9;
+      if (received && !updated && std::string(receiver.GetSenderName()) == argv[1]) {
+        auto *p = pixels.data() + 4 * (1920 * 4 + 4);
+        bool red = phase == 1;
+        if (p[0] == 0 && p[1] == (red ? 0 : 255) &&
+            p[2] == (red ? 255 : 0) && p[3] == 255) {
+          std::ofstream(profile / markers[phase]).put('1');
+          if (++phase == 3)
+            return 0;
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return 10;
+  }
   if (argc == 3 && std::string(argv[2])=="absent") return receiver.GetSenderIndex(argv[1])<0 ? 0 : 8;
   if (argc == 3 && (std::string(argv[2]) == "green" || std::string(argv[2])=="resized")) {
     bool resized=std::string(argv[2])=="resized";

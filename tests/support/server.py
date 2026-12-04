@@ -15,6 +15,13 @@ class Handler(BaseHTTPRequestHandler):
                 assets += 1
                 (directory / "asset-count").write_text(str(assets))
             data, kind, cache = b"window.loaded=true", "text/javascript", "public, max-age=3600"
+        elif self.path == "/navigation":
+            # Animate away from the green sample so both receiver staging buffers update.
+            data = (b"<style>main{position:fixed;inset:0;background:lime}</style><main></main>"
+                    b"<output style='position:absolute;left:100px'></output><script>let n=0;"
+                    b"function tick(){document.querySelector('output').textContent=++n;"
+                    b"requestAnimationFrame(tick)}tick()</script>")
+            kind, cache = "text/html", "no-store"
         elif self.path == "/counter":
             data = (Path(__file__).parents[1] / "fixtures" / "counter.html").read_bytes()
             kind, cache = "text/html", "no-store"

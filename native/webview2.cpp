@@ -547,6 +547,21 @@ void reload_page(uint64_t id) {
       check_hresult(p.web->Reload());
   });
 }
+int navigate_page(uint64_t id, const char *url) {
+  try {
+    return on_sta([=] {
+      auto p = pages.at(id);
+      if (!p->web || p->stopped)
+        return 0;
+      std::wstring next(to_hstring(url));
+      check_hresult(p->web->Navigate(next.c_str()));
+      p->url = std::move(next);
+      return 1;
+    });
+  } catch (...) {
+    return 0;
+  }
+}
 void style_page(uint64_t id, const char *js) {
   with_page(id, [=](Page &p) {
     p.js = to_hstring(js);
@@ -630,7 +645,7 @@ int cache() {
          result.get();
 }
 const Api api = {open_page,   close_page, pause_page, reload_page, style_page,
-                 resize_page, stats,      preview,    cache};
+                 resize_page, stats,      preview,    cache, navigate_page};
 
 void browser_thread(HINSTANCE instance, std::promise<std::string> ready) {
   bool started = false;
@@ -710,7 +725,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (!ui)
       throw_last_error();
     auto run = reinterpret_cast<int (*)(const Api *)>(
-        GetProcAddress(ui, "url2spout_run"));
+        GetProcAddress(ui, "url2spout_run_v2"));
     if (!run)
       throw_last_error();
     std::promise<std::string> ready;

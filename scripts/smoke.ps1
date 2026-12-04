@@ -26,6 +26,11 @@ function Run-Checks([string]$mode) {
     try {
         $watch=[Diagnostics.Stopwatch]::StartNew()
         while (!(Test-Path "$testProfile/ready") -and !$p.HasExited -and $watch.Elapsed.TotalSeconds -lt 120){
+            if((Test-Path "$testProfile/watch-navigation") -and !(Test-Path "$testProfile/nav-restored")){
+                $suffix=[IO.File]::ReadAllText("$testProfile/watch-navigation")
+                & $probe $suffix 'navigation'
+                if($LASTEXITCODE){throw "Fixed receiver lost navigation on $suffix"}
+            }
             if((Test-Path "$testProfile/check-green") -and !(Test-Path "$testProfile/green-ok")){
                 & $probe $name 'green'
                 if($LASTEXITCODE){throw 'Receiver missed the resumed green frame'}

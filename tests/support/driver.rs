@@ -60,7 +60,7 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
     if kind == "Lifecycle" {
         let mut b = Source::new(
             2,
-            &format!("{}/counter", std::env::var("URL2SPOUT_ORIGIN").unwrap()),
+            &format!("{}/navigation", std::env::var("URL2SPOUT_ORIGIN").unwrap()),
             Canvas::default(),
         );
         b.name = a.name.clone();
@@ -69,6 +69,28 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         if api.snapshot(1).name() == api.snapshot(2).name() {
             return Err("Duplicate active sender name".into());
         }
+        // Free the base name. A recreated sender would now lose its suffix.
+        let suffix = api.snapshot(2).name();
+        runtime.stop(1);
+        std::fs::write(profile.join("watch-navigation"), &suffix).map_err(|e| e.to_string())?;
+        wait("receiver attached to duplicate sender", || {
+            profile.join("nav-attached").exists()
+        })?;
+        let mut edited = b.clone();
+        edited.address = a.address.clone();
+        runtime.apply(&b, &edited, true)?;
+        wait("receiver saw edited local overlay", || {
+            profile.join("nav-edited").exists()
+        })?;
+        runtime.apply(&edited, &b, true)?;
+        wait("receiver saw original URL restored", || {
+            profile.join("nav-restored").exists()
+        })?;
+        if api.snapshot(2).name() != suffix {
+            return Err("Navigation changed the duplicate sender registration".into());
+        }
+        runtime.start(&a, true)?;
+        wait("restored first sender", || api.snapshot(1).frames >= 3)?;
         runtime.pause_all();
         let frozen = api.snapshot(1).frames;
         a.css = "html,body{background:lime!important} i,b,em,output{display:none}".into();
