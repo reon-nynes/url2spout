@@ -1,4 +1,4 @@
-param([string[]]$Executable,[switch]$KeepArtifacts)
+param([string[]]$Executable,[string[]]$Archive,[switch]$KeepArtifacts)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $receiver=Join-Path $root 'target/native/Release/receiver.exe'
@@ -82,6 +82,31 @@ try{
         foreach($dir in $priorRuntimes){
             if(!(Test-Path -LiteralPath "$dir/.ready")){throw 'An edition displaced a previously extracted runtime'}
         }
+    }
+    # The public folder distributions should match the tested embedded payloads
+    # and work when extracted directly, without the self-extracting launcher.
+    foreach($zip in $Archive){
+        $digest=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        if($digest -notin @($priorRuntimes | ForEach-Object {Get-Content -Raw -LiteralPath "$_/.ready"})){
+            throw "ZIP is not the embedded payload of a tested launcher: $zip"
+        }
+        $unpacked=Join-Path $work "ZIP $digest"
+        [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $zip).Path,$unpacked)
+        $app=Start-Process -FilePath "$unpacked/url2spout.exe" -WorkingDirectory $unpacked -WindowStyle Hidden -PassThru
+        try{
+            $deadline=(Get-Date).AddSeconds(60)
+            while([AppWindow]::Find($app.Id) -eq [IntPtr]::Zero){
+                if($app.HasExited -or (Get-Date) -ge $deadline){throw "No desktop window from $zip"}
+                Start-Sleep -Milliseconds 100
+            }
+            & $receiver $sender
+            if($LASTEXITCODE){throw "External Spout pixel check failed for $zip"}
+            [AppWindow]::Quit($app.Id)
+            if(!$app.WaitForExit(60000) -or $app.ExitCode -ne 0){throw "Extracted host failed to exit for $zip"}
+        }finally{
+            if(!$app.HasExited){$app.Kill(); $app.WaitForExit()}
+        }
+        Write-Output "PASS $(Split-Path $zip -Leaf) matches tested payload, extracted launch, Spout transparency and motion"
     }
     $passed=$true
     if($KeepArtifacts){Write-Output "Test directory: $work"}

@@ -132,6 +132,16 @@ def exercise_pointer(engine, profile):
                 timeout=15,
             )
 
+        def guarded_pointer(flags, wheel=0):
+            p = W.POINT()
+            u.GetCursorPos(C.byref(p))
+            assert u.GetForegroundWindow() == hwnd and u.WindowFromPoint(p) == hwnd
+            u.mouse_event(flags, 0, 0, wheel, 0)
+
+        def key_down(code):
+            assert u.GetForegroundWindow() == hwnd
+            u.keybd_event(code, 0, 0, 0)
+
         click("Start output")  # The application now has an undoable Start entry.
         seen("ready", viewport=[640, 360])
         receiver("dual-pointer-before")
@@ -140,7 +150,7 @@ def exercise_pointer(engine, profile):
         p = point(purple)
         at(p)
         mouse(hwnd, 0x200, *p)
-        u.mouse_event(0x800, 0, 0, 6 * 120, 0)
+        guarded_pointer(0x800, 6 * 120)
         control(hwnd, "200%")
         mouse(hwnd, 0x201, *p)
         mouse(hwnd, 0x200, p[0] + 32, p[1] + 17)
@@ -172,7 +182,7 @@ def exercise_pointer(engine, profile):
         mouse(hwnd, 0x202, x + 30, y + 12)
         seen("drag", buttons=1)
         seen("mouseup", target="entry")
-        u.mouse_event(0x800, 0, 0, -120, 0)
+        guarded_pointer(0x800, -120)
         seen("wheel", trusted=True)
         wait(lambda: any(r["type"] == "scroll" and r["scrollY"] > 0 for r in records))
         control(hwnd, "200%")
@@ -181,9 +191,9 @@ def exercise_pointer(engine, profile):
         at(point(teal))
         x, y = point(teal)
         mouse(hwnd, 0x200, x, y)
-        u.keybd_event(39, 0, 0, 0)
-        u.mouse_event(8, 0, 0, 0, 0)
+        key_down(39)
         try:
+            guarded_pointer(8)
             seen("mousedown", source="/one", buttons=2)
             click_control(hwnd, "Second overlay", "Button")
             control(hwnd, sender + "-other")
@@ -196,17 +206,17 @@ def exercise_pointer(engine, profile):
         # Repeated Ctrl+Z while still physically down must reach neither app
         # history (which would stop the first source) nor its newly focused form.
         at(point(teal))
-        u.keybd_event(17, 0, 0, 0)
-        u.keybd_event(90, 0, 0, 0)
+        key_down(17)
         try:
+            key_down(90)
             seen("keydown", source="/two", key="z", ctrl=True)
             click_control(hwnd, "Interactive overlay", "Button")
             control(hwnd, sender)
-            u.keybd_event(90, 0, 0, 0)
+            key_down(90)
             receiver("dual-clicked")
             at(point(teal))
             n = len(records)
-            u.keybd_event(90, 0, 0, 0)
+            key_down(90)
         finally:
             u.keybd_event(90, 0, 2, 0)
             u.keybd_event(17, 0, 2, 0)
@@ -218,9 +228,9 @@ def exercise_pointer(engine, profile):
         # A minimize/focus loss must release while the real key/button are still held.
         at(point(teal))
         n = len(records)
-        u.keybd_event(37, 0, 0, 0)
-        u.mouse_event(8, 0, 0, 0, 0)
+        key_down(37)
         try:
+            guarded_pointer(8)
             wait(
                 lambda: any(
                     r["type"] == "mousedown" and r.get("buttons") == 2

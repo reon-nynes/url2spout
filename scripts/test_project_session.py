@@ -118,8 +118,8 @@ def exercise(engine):
             if not log.exists():
                 return []
             return [
-                tuple(map(int, r.split(",")[3:6]))
-                for r in log.read_text().splitlines()
+                tuple(map(int, r.split(",")[:6]))
+                for r in log.read_text().rpartition("\n")[0].splitlines()
                 if r.count(",") == 6
             ]
 
@@ -144,7 +144,8 @@ def exercise(engine):
                 f"continuous receiver exited {probe.returncode}"
             )
             first = wait(lambda: frames() and frames()[-1])
-            wait(lambda: frames()[-1] != first, 5)
+            wait(lambda: frames()[-1][3:] != first[3:], 5)
+            assert all(row[:2] == (1920, 1080) for row in frames())
 
         def prompt_row(labels=("Save", "Don't Save", "Cancel")):
             nodes = elements(hwnd)
@@ -210,6 +211,12 @@ def exercise(engine):
             probe = subprocess.Popen([receiver, sender, "panel"], env=env)
             moving()
             duplicate()
+            click("Save project as")
+            file_choice(proc.pid, None)
+            control(hwnd, copy.name + " *")
+            assert copy.read_bytes() == saved_copy
+            assert Path(json.loads(session.read_bytes())["last_project"]) == copy
+            moving()
             click("New project")
             control(hwnd, "Save applied changes before leaving this project?")
             prompt_row()
@@ -271,6 +278,9 @@ def exercise(engine):
             click("New project")
             click("Don't Save")
             control(hwnd, "Untitled")
+            key(hwnd, 90, ctrl=True)
+            control(hwnd, "Untitled")
+            assert not find(hwnd, "Live fixture", "Button")
             click("Settings")
             click("Force transparent page background")
             close_square()

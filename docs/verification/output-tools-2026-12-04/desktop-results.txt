@@ -1,0 +1,111 @@
+Selected lines from the completed runs on 2026-12-04.
+
+Rust default suite
+test result: ok. 71 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+Rust verification suite
+test result: ok. 71 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+Project dialogs and receiver
+PASS webview2 project save/as/open/new, read-only save failure, hidden tray quit/cancel, continuous frames, EN/ZH, narrow close, restart
+PASS cef project save/as/open/new, read-only save failure, hidden tray quit/cancel, continuous frames, EN/ZH, narrow close, restart
+
+webview2 Main and Pointer
+webview2 Browser output delivery=1 direct=0 thumbnail reads=1
+webview2 Stream output delivery=1 direct=0 thumbnail reads=2
+webview2 browser=1600x1080 receiver=1080x1080
+webview2 browser=1600x1080 receiver=1600x1080
+webview2 browser=1920x1080 receiver=1920x1080
+webview2 browser=1600x1080 receiver=1600x1080
+webview2 browser=1920x1080 receiver=1920x1080
+webview2 browser=1600x1080 receiver=1600x1080
+webview2 browser=1600x1080 receiver=1080x1080
+webview2 browser=1920x1080 receiver=1080x1080
+PASS webview2: real Spout corners/alpha, 200% pan/zoom, stream resize, redo, discard, Save As, compact toolbar
+PASS webview2: CSS target 312,132, trusted click/drag/key/wheel, form undo, Unicode insertion, held input on switch/minimize, corner takeover, identical Spout pixels across tool switch
+
+webview2 native driver
+PASS hidden publication GPU allocation and copy counts
+DualOutput | path=1 frames=11 name=Url2spoutTest-b80da123 error=
+DualOutput | path=2 frames=26 name=Url2spoutTest-62c16130 error=
+
+webview2 external OBS source
+OBS dimensions: [(1000, 600), (900, 649), (1000, 600), (900, 649), (1000, 600)]
+PASS one pinned OBS 33.0.3 spout_capture source, no manual reselect
+
+webview2 history
+undo-beta 11cc22 ('1920', '1080')
+undo-alpha cc2211 ('1920', '1080')
+redo-alpha 1122cc ('1920', '1080')
+redo-beta 11cc22 ('1640', '1232')
+restart 1122cc ('1920', '1080')
+restart-undo 1122cc ('1920', '1080')
+restart-redo 1122cc ('1920', '1080')
+PASS history navigation, persisted values and previews; (1640, 1232)
+
+cef Main and Pointer
+cef Browser output delivery=1 direct=0 thumbnail reads=1
+cef Stream output delivery=1 direct=0 thumbnail reads=2
+cef browser=1600x1080 receiver=1080x1080
+cef browser=1600x1080 receiver=1600x1080
+cef browser=1920x1080 receiver=1920x1080
+cef browser=1600x1080 receiver=1600x1080
+cef browser=1920x1080 receiver=1920x1080
+cef browser=1600x1080 receiver=1600x1080
+cef browser=1600x1080 receiver=1080x1080
+cef browser=1920x1080 receiver=1080x1080
+PASS cef: real Spout corners/alpha, 200% pan/zoom, stream resize, redo, discard, Save As, compact toolbar
+PASS cef: CSS target 312,132, trusted click/drag/key/wheel, form undo, Unicode insertion, held input on switch/minimize, corner takeover, identical Spout pixels across tool switch
+
+cef native driver
+PASS hidden publication GPU allocation and copy counts
+DualOutput | path=1 frames=7 name=Url2spoutTest-527ace36 error=
+DualOutput | path=2 frames=6 name=Url2spoutTest-9af2ae25 error=
+
+cef external OBS source
+OBS dimensions: [(1000, 600), (900, 649), (1000, 600), (900, 649), (1000, 600)]
+PASS one pinned OBS 33.0.3 spout_capture source, no manual reselect
+
+cef history
+undo-beta 11cc22 ('1920', '1080')
+undo-alpha cc2211 ('1920', '1080')
+redo-alpha 1122cc ('1920', '1080')
+redo-beta 11cc22 ('1640', '1232')
+restart 1122cc ('1920', '1080')
+restart-undo 1122cc ('1920', '1080')
+restart-redo 1122cc ('1920', '1080')
+PASS history navigation, persisted values and previews; (1640, 1232)
+
+Hidden-preview gestures
+webview2 hidden drag cancel distinct receiver pixels 16 final (1000, 600)
+webview2 hidden drag commit distinct receiver pixels 16 final (900, 649)
+cef hidden drag cancel distinct receiver pixels 17 final (1000, 600)
+cef hidden drag commit distinct receiver pixels 17 final (900, 649)
+
+Release launches
+Testing url2spout-webview2-portable.exe
+PASS Portable-88028: 1920x1080 BGRA, premultiplied alpha, animation
+PASS cold launch, single-file delivery, Chinese profile, Spout transparency and motion
+PASS Portable-88028: 1920x1080 BGRA, premultiplied alpha, animation
+PASS warm launch, single-file delivery, Chinese profile, Spout transparency and motion
+PASS Portable-88028: 1920x1080 BGRA, premultiplied alpha, animation
+PASS repair launch, single-file delivery, Chinese profile, Spout transparency and motion
+Testing url2spout-cef-portable.exe
+PASS Portable-88028: 1920x1080 BGRA, premultiplied alpha, animation
+PASS cold launch, single-file delivery, Chinese profile, Spout transparency and motion
+PASS Portable-88028: 1920x1080 BGRA, premultiplied alpha, animation
+PASS warm launch, single-file delivery, Chinese profile, Spout transparency and motion
+PASS Portable-88028: 1920x1080 BGRA, premultiplied alpha, animation
+PASS repair launch, single-file delivery, Chinese profile, Spout transparency and motion
+PASS Portable-88028: 1920x1080 BGRA, premultiplied alpha, animation
+PASS url2spout-webview2-windows-x64.zip matches tested payload, extracted launch, Spout transparency and motion
+PASS Portable-88028: 1920x1080 BGRA, premultiplied alpha, animation
+PASS url2spout-cef-windows-x64.zip matches tested payload, extracted launch, Spout transparency and motion

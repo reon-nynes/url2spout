@@ -1,0 +1,88 @@
+# Project and output tools on Windows x64
+
+## What ran
+
+The application sources were at `5331d53c6b20a933573ce15c7e1018d1bb4fc1ee`. The acceptance harness and guide were updated during this verification. Both Rust configurations passed 102 tests each (71 library and 31 integration). Both verification hosts were staged in Release mode. The packaging checks below use a separate build with verification disabled.
+
+The desktop ran Windows 11 Pro build 26200 on an NVIDIA GeForce RTX 5090 with driver 32.0.16.1088, at 3840 × 2160 and 144 DPI (150%). WebView2 used Evergreen 158.0.4370.45. CEF used 150.0.25 with Chromium 150.0.7871.290. Each physical suite used its own project and profile, a unique sender name and the real Windows desktop. The webpage observation server listened on loopback. The OBS check loaded libobs 33.0.3 and win-spout 1.15.0 into a separate test process with a temporary configuration.
+
+The [selected run output](output-tools-2026-12-04/desktop-results.txt) records both sets of size observations, capture paths, real Pointer results, history replay and OBS transitions. The [package manifest](output-tools-2026-12-04/packages.csv) gives the exact size and SHA-256 of each Windows x64 deliverable.
+
+## Six acceptance scenarios
+
+| Scenario | Observations and assertions |
+| --- | --- |
+| 1. Browser reflow and independent stream size | Browser corner drags crossed the responsive page's breakpoint, changed its reported viewport and turned its visible center green before release. A stream-only change kept a 1920 × 1080 CSS viewport while Spout received 1080 × 1080. The external receiver sampled red, green and blue corners, premultiplied half-alpha yellow and a fully transparent center. The static test then published 640 × 480 without a new browser capture. |
+| 2. Independent dimensions and both sync directions | The receiver remained at the committed size during a stream handle drag. Esc canceled a drag without changing project bytes or the save point. With the stream independently at 1080 × 1080, changing the browser to 1600 × 1080 left the receiver at 1080 × 1080. Manually making both 1600 × 1080 left them independent. Each sync button then linked them. After pan and zoom in Stream, a browser edit changed both the webpage and the same receiver to 1920 × 1080. The compact toolbar also copied unequal sizes in the correct direction. |
+| 3. Page input and visible handles | At page scale 1.5, a 960 × 540 browser reported a 640 × 360 CSS viewport. At 200% preview zoom after panning, each page reported trusted pointer, drag, keyboard and wheel events. Form undo restored its text. The held keys and mouse buttons were released to the original source on switch and minimize. The page got no mouse-down from a visible handle drag. One undo returned to the saved geometry. The independent receiver compared every byte of the 640 × 480 stream across the Main-to-Pointer switch and then saw the button change color. The clipped-handle boundary also has a deterministic geometry test. |
+| 4. Quiet view persistence, dirty discard and Save As | Navigation alone left file bytes and write time unchanged. Clean quit needed no confirmation. Restart restored the same 200% zoom and on-screen mark. Applying CSS turned the browser's computed corner color and the 1080 × 1080 received corner cyan. After further zoom and pan, Don't Save followed by restart produced a new page instance with the original red style, original project bytes and the later local view. Saving to another directory copied that view. After fitting the copy, reopening each file reproduced its own zoom and physical marker bounds, with both files byte-for-byte unchanged. The project dialog test separately validated the rebased local HTML paths. |
+| 5. Redo, save point and equal-size relinking | Repeated zoom and pan between Undo and Redo preserved the pending stream resize. Undo back to the save point cleared the star and allowed direct quit. With both dimensions equal, a single Undo reverted each sync to Independent sizes, a Redo restored Sizes linked, and Undo returned to independent again. The same page instance and fixed-name receiver stayed connected throughout the size and history sequence. |
+| 6. Dirty live project and destructive transitions | A continuous receiver checked 1920 × 1080 dimensions and changing pixel values across cancellation of Save As, New, an invalid Open, access-denied Save, hiding to tray, and tray Quit followed by Cancel. The last path, project bytes, dirty flag and output survived. A confirmed switch cleared history. The suite checked both languages and keyboard focus and dismissal of the three-button prompt. |
+
+## Capture, preview and external receivers
+
+Capture mode and local preview are independent. `GpuOverlay` is the hardware capture path and `PixelOverlay` is the forced pixel-buffer path. Both can use direct composition for local display. In `DualOutput`, the driver deliberately rejected a placement with a missing HWND, sampled the fallback thumbnail and then placed and sampled the direct visual in a real window. During pause, the browser was cyan while the frozen stream remained red. Resume delivered cyan at the newly committed dimensions. The external receiver checked actual Spout pixels at each phase.
+
+| Check | Page scale | WebView2 | CEF |
+| --- | --- | --- | --- |
+| Static DualOutput, GPU and pixel capture | 1 | Passed, paths 1 and 2, 11 and 26 publications | Passed, paths 1 and 2, 7 and 6 publications |
+| Visible Main, direct and thumbnail preview | 1 | Both views went from direct placement to thumbnail reads in Settings and reattached afterwards | Same checks on both views |
+| Pointer, clipped and panned desktop view | 1.5 | Passed, including full-frame receiver byte comparison | Passed, including full-frame receiver byte comparison |
+| Visible browser corner, cancel, commit, pause and resume | 1 and 1.25 | GPU with OBS and forced PixelOverlay with separate Spout subscriber | GPU with OBS and forced PixelOverlay with separate Spout subscriber |
+| Source-wide history and saved project recovery | 1 | Applied URL/CSS, resized a different source, replayed both steps and restarted | Same steps and on-screen pixel checks |
+
+The full visible resize test checks that preview reads stay flat during direct presentation and while hidden. A pinned receiver stays attached and verifies the freeze during a visible drag, the new dimensions on release, and the original frame until resume during a paused resize. One page session identifier across all viewport reports checks for unintended browser reloads. The D3D11 graphics test checks hidden steady-state allocations and private frame copies. These counters do not measure end-to-end CPU or GPU performance.
+
+Both hosts produced the same five distinct OBS source-size transitions with one fixed-name `spout_capture` source. After initial attachment it reported **1000 × 600 → 900 × 649 → 1000 × 600 → 900 × 649 → 1000 × 600**. The observer checked dimensions. The separate Spout subscriber checked frame content and continuity. Neither required manual source reselection. The history runs restored the second source's 1640 × 1232 resize on redo and the first source's applied blue CSS after restarting.
+
+With the preview hidden, the browser handle test took a different path. During the hold the subscriber still saw moving frames at 1000 × 600. It saw 16 distinct center colors on WebView2 and 17 on CEF in each tested hold. Cancel kept that size. Commit changed the same receiver to 900 × 649. Neither action wrote the project file.
+
+## Release packages
+
+| Edition | Portable EXE | Folder ZIP | Result |
+| --- | ---: | ---: | --- |
+| WebView2 | 15,044,205 bytes | 14,463,085 bytes | Cold, warm, damaged-cache repair and extracted ZIP launch passed |
+| CEF | 193,511,970 bytes | 192,930,850 bytes | Cold, warm, damaged-cache repair and extracted ZIP launch passed |
+
+For all eight launches the independent subscriber verified a moving 1920 × 1080 BGRA image and premultiplied transparency. Each renamed launcher ran alone in a directory with Chinese characters. The cached editions remained separate and retained the Chinese profile. Each ZIP's SHA-256 matched the corresponding payload verified by the launcher. The ZIPs contained 9 and 245 entries respectively, included the updated README, omitted the receiver and graphics test binaries, and carried identical normal Rust UI DLLs. The normal UI digest differed from the verification DLL.
+
+## Reproduce
+
+Run the following in PowerShell 7 from the repository root on an unobstructed Windows graphics desktop. Let each physical test finish before starting the next.
+
+```powershell
+cargo test --locked --all-targets
+cargo test --locked --all-targets --features verification
+./scripts/stage.ps1 -Verification -Release
+python scripts/test_project_session.py webview2 cef
+python scripts/test_output_tools.py webview2 cef
+
+$editions = 'webview2','cef'
+foreach ($engine in $editions) {
+    $app = "target/$engine-verification"
+    ./scripts/smoke.ps1 -Case DualOutput -AppDir $app
+    ./scripts/test-live-resize.ps1 -Edition $engine -FrameMode PixelOverlay -PageScale 1.25 -AppDir $app
+    python scripts/test_resize_history.py $engine
+    python scripts/test_obs_resize.py $engine $app target/obs-receiver-verification
+}
+
+$env:URL2SPOUT_HIDDEN_DRAG_ONLY = '1'
+try {
+    foreach ($engine in $editions) {
+        ./scripts/test-live-resize.ps1 -Edition $engine -AppDir "target/$engine-verification"
+    }
+} finally { Remove-Item Env:URL2SPOUT_HIDDEN_DRAG_ONLY }
+
+./scripts/stage.ps1 -Release
+./scripts/test-portable.ps1 -Executable ($editions | ForEach-Object { "target/url2spout-$_-portable.exe" }) -Archive ($editions | ForEach-Object { "target/url2spout-$_-windows-x64.zip" })
+```
+
+The OBS path in this example points to a separate installation containing the matching core, D3D11 library, data and win-spout module. The OBS runner drives the same visible GPU resize test and observes the Spout source through libobs. It does not launch OBS Studio or alter its scenes. Neither streaming to a service nor recording an encoded video was exercised. The tests ran on one Windows GPU and one installed Evergreen version. Device-loss coverage uses a verification hook.
+
+## Harness diagnostics
+
+An initial thumbnail observation used the unsaved-project prompt. That prompt replaces the workspace, so there was no preview to sample. The final UI check opens Settings over a visible preview and requires both a thumbnail read and subsequent direct reattachment. A separate native test still forces an actual placement rejection.
+
+One repeated desktop run saw the browser view and a dirty file after a rapid Undo and view-switch sequence. The test now waits for the save point and the selected side before reading the zoom. Another run stopped when the CEF window lost foreground ownership. The mouse guard prevented the click. The rerun launched the command-line receiver without a console window. These intermediate attempts are excluded from the passing observations.
+
+The first hidden-drag attempt read an optional preference before its deferred write, and a later attempt timed out before the initial desktop color appeared. The wait now accepts an absent preference as the default false value and checks foreground ownership before desktop sampling. Both final hidden-drag runs passed.

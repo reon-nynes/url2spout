@@ -2,6 +2,8 @@
 
 import ctypes as C
 from ctypes import wintypes as W
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -10,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 import zlib
 
 from desktop_controls import (
@@ -61,11 +64,54 @@ def red_bounds(hwnd):
         return min(v[0] for v in rows), rows[0][1], max(v[2] for v in rows), rows[-1][1]
 
 
-def exercise(engine, profile):
+@contextmanager
+def observed_page():
+    """Use the real page's computed style and viewport as independent witnesses."""
+    records = []
+    page = (
+        (repo / "tests/fixtures/dual-static.html").read_bytes()
+        + b"""<script>
+    const session = crypto.randomUUID(); let previous = '';
+    function report() {
+      const state = JSON.stringify({session, width:innerWidth, height:innerHeight,
+        color:getComputedStyle(document.getElementById('tl')).backgroundColor});
+      if (state !== previous) { previous = state; fetch('/state', {method:'POST',body:state}); }
+    }
+    report(); setInterval(report, 100);
+    </script>"""
+    )
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(page)
+
+        def do_POST(self):
+            records.append(
+                json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            )
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/", records
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def exercise(engine, profile, address, records):
     sender = f"ToolsQA-{engine}-{os.getpid()}"
     app = repo / f"target/{engine}-verification/url2spout.exe"
     receiver = app.parent / "receiver.exe"
-    fixture = repo / "tests/fixtures/dual-static.html"
     project = write_project(
         profile,
         [
@@ -73,14 +119,14 @@ def exercise(engine, profile):
                 id=1,
                 label="Corner markers",
                 name=sender,
-                address=str(fixture),
+                address=address,
                 css="",
                 canvas=dict(width=1920, height=1080, fps=24, scale=1),
             )
         ],
         [1],
     )
-    env = dict(os.environ, URL2SPOUT_PROFILE=str(profile))
+    env = dict(os.environ, URL2SPOUT_PROFILE=str(profile), URL2SPOUT_BENCHMARK="1")
     original = project.read_bytes()
     previous = u.GetForegroundWindow()
     cursor = W.POINT()
@@ -124,15 +170,41 @@ def exercise(engine, profile):
         x, y = client_point(hwnd, e)
         at(x, y + round(21 * u.GetDpiForWindow(hwnd) / 96))
 
-    def receiver_check(phase="dual-square"):
-        subprocess.run([receiver, sender, phase], env=env, check=True, timeout=12)
+    def apply_width(width):
+        field_below("Width")
+        key(hwnd, 65, ctrl=True)
+        type_text(str(width))
+        key(hwnd, 13)
+        click("Apply changes")
 
-    def pair():
+    def receiver_check(phase="dual-square"):
+        subprocess.run(
+            [receiver, sender, phase],
+            env=env,
+            check=True,
+            timeout=12,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+
+    red, cyan = "rgb(255, 0, 0)", "rgb(0, 255, 255)"
+
+    def page_state(color, since=0):
+        record = wait(
+            lambda: records[since:] and records[-1]["color"] == color and records[-1]
+        )
+        assert (record["width"], record["height"]) == (1920, 1080), record
+        return record["session"]
+
+    def pair(which=project):
         path = profile / "workspace-views.json"
         if path.exists():
             pairs = json.loads(path.read_bytes())
             return next(
-                (v["fixture-1"] for k, v in pairs.items() if k.endswith(project.name)),
+                (
+                    v["fixture-1"]
+                    for k, v in pairs.items()
+                    if os.path.samefile(k, which)
+                ),
                 None,
             )
 
@@ -144,25 +216,48 @@ def exercise(engine, profile):
         finally:
             mouse(hwnd, 0x202, *end)
 
+    def wheel(point, lines):
+        mouse(hwnd, 0x200, *point)
+        screen = W.POINT()
+        u.GetCursorPos(C.byref(screen))
+        assert u.GetForegroundWindow() == hwnd and u.WindowFromPoint(screen) == hwnd
+        u.mouse_event(0x800, 0, 0, lines * 120, 0)
+
     def check_clean():
         control(hwnd, project.name)
         assert (
             project.read_bytes() == original and project.stat().st_mtime_ns == saved_at
         )
 
+    def display():
+        rows = (profile / "metrics.tsv").read_text().rpartition("\n")[0].splitlines()
+        return tuple(map(int, rows[-1].split()[3:6])) if rows else (0, 0, 0)
+
+    def modal_thumbnail(view):
+        click(view)
+        wait(lambda: display()[2] == 1)
+        delivery, reads, _ = display()
+        click("Settings")
+        control(hwnd, "Force transparent page background")
+        wait(lambda: display()[2] == 0 and display()[1] > reads)
+        print(
+            f"{engine} {view} delivery={delivery} direct=0 thumbnail reads={display()[1]}",
+            flush=True,
+        )
+        click("Close")
+        wait(lambda: display()[2] == 1)
+
     try:
         launch()
         wait(lambda: red_bounds(hwnd))
+        initial_page = page_state(red)
         # A real property commit makes only the stream square.
         click("Stream output")
         control(hwnd, "Stream dimensions")
-        field_below("Width")
-        key(hwnd, 65, ctrl=True)
-        type_text("1080")
-        key(hwnd, 13)
-        click("Apply changes")
+        apply_width(1080)
         control(hwnd, "Independent sizes")
         receiver_check()
+        assert page_state(red) == initial_page
         assert project.read_bytes() == original
         click("Save project")
         original = project.read_bytes()
@@ -182,6 +277,15 @@ def exercise(engine, profile):
         mouse(hwnd, 0x201, *start)
         try:
             mouse(hwnd, 0x200, left + 18, top + 26)
+            key(hwnd, 27)
+        finally:
+            mouse(hwnd, 0x202, left + 18, top + 26)
+        check_clean()
+        receiver_check()
+        mouse(hwnd, 0x200, *start)
+        mouse(hwnd, 0x201, *start)
+        try:
+            mouse(hwnd, 0x200, left + 18, top + 26)
             receiver_check()
         finally:
             mouse(hwnd, 0x202, left + 18, top + 26)
@@ -194,11 +298,7 @@ def exercise(engine, profile):
         # the fitted scale. The local corner moves while the live frame holds.
         left, top, right, bottom = wait(lambda: red_bounds(hwnd))
         point = ((left + right) // 2, (top + bottom) // 2)
-        mouse(hwnd, 0x200, *point)
-        screen = W.POINT()
-        u.GetCursorPos(C.byref(screen))
-        assert u.GetForegroundWindow() == hwnd and u.WindowFromPoint(screen) == hwnd
-        u.mouse_event(0x800, 0, 0, 6 * 120, 0)
+        wheel(point, 6)
         control(hwnd, "200%")
         wait(lambda: pair() and abs(pair()["stream"]["zoom_over_fit"] - 2) < 0.001)
         before_pan = pair()["stream"]
@@ -214,8 +314,10 @@ def exercise(engine, profile):
         control(hwnd, "100%")
         click("Redo")
         control(hwnd, project.name + " *")
-        click("Undo")
+        key(hwnd, 90, ctrl=True)
+        check_clean()
         click("Stream output")
+        control(hwnd, "Stream dimensions")
         control(hwnd, "200%")
         check_clean()
         # A clean project exits without a prompt, then restores the observation.
@@ -239,43 +341,143 @@ def exercise(engine, profile):
         field_below("Custom CSS")
         type_text("#tl{background:cyan!important}")
         click("Apply changes")
+        dirty_page = page_state(cyan)
         receiver_check("dual-resumed")
-        click("Stream output")
+        modal_thumbnail("Browser output")
+        modal_thumbnail("Stream output")
         # Use a transparent central page point while CSS changes the red swatch.
         fit = control(hwnd, "Fit view")
         _, header_y = client_point(hwnd, fit)
         x = (left + right) // 2
         point = (x, max(top + 20, header_y + 40))
+        wheel(point, 2)
+        wait(lambda: pair()["stream"]["zoom_over_fit"] > 1)
+        zoomed_pose = pair()["stream"]
         drag(point, (point[0] + 19, point[1] + 11))
-        wait(lambda: pair()["stream"]["center_uv"] != [0.5, 0.5])
+        wait(lambda: pair()["stream"]["center_uv"] != zoomed_pose["center_uv"])
         discarded_pose = pair()["stream"]
         assert project.read_bytes() == original
         quit_app(proc.pid)
         click("Don't Save")
         proc.wait(15)
+        after_quit = len(records)
         launch()
+        assert page_state(red, after_quit) != dirty_page
         receiver_check()
         click("Stream output")
         assert pair()["stream"] == discarded_pose
+        zoom_label = f"{round(discarded_pose['zoom_over_fit'] * 100)}%"
+        control(hwnd, zoom_label)
+        original_bounds = wait(lambda: red_bounds(hwnd))
         check_clean()
         copy = profile / "Copies" / "Copy.url2spout"
         copy.parent.mkdir()
         click("Save project as")
         file_choice(proc.pid, copy)
         control(hwnd, copy.name)
+        wait(lambda: pair(copy) and pair(copy)["stream"] == discarded_pose)
+        saved_copy = copy.read_bytes()
+        assert json.loads(saved_copy)["sources"][0]["address"] == address
         click("Fit view")
+        wait(lambda: pair(copy)["stream"]["center_uv"] == [0.5, 0.5])
+        control(hwnd, "100%")
+        copy_bounds = wait(
+            lambda: (b := red_bounds(hwnd)) and b != original_bounds and b
+        )
+        for which, zoom, bounds in [
+            (project, zoom_label, original_bounds),
+            (copy, "100%", copy_bounds),
+        ]:
+            before_open = len(records)
+            click("Open project")
+            file_choice(proc.pid, which)
+            control(hwnd, which.name)
+            click("Stream output")
+            control(hwnd, zoom)
+            wait(lambda: red_bounds(hwnd) == bounds)
+            page_state(red, before_open)
+            receiver_check()
+            assert project.read_bytes() == original and copy.read_bytes() == saved_copy
+        assert (
+            pair()["stream"] == discarded_pose
+            and pair(copy)["stream"]["zoom_over_fit"] == 1
+        )
+        # Keep one independent receiver and one page instance across binding
+        # changes. The page reports layout and Spout reports actual texture size.
+        probe = subprocess.Popen(
+            [receiver, sender, "panel"],
+            env=env,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        samples = profile / "panel-receiver.csv"
+        same_page = records[-1]["session"]
 
-        def isolated():
-            pairs = json.loads((profile / "workspace-views.json").read_bytes())
-            old = next(v for k, v in pairs.items() if k.endswith(project.name))
-            new = next((v for k, v in pairs.items() if k.endswith(copy.name)), None)
-            return (
-                new
-                and new["fixture-1"]["stream"]["center_uv"] == [0.5, 0.5]
-                and old["fixture-1"]["stream"] == discarded_pose
+        def sizes(browser, stream):
+            def latest():
+                if not samples.exists():
+                    return None
+                lines = samples.read_text().rpartition("\n")[0].splitlines()
+                return tuple(map(int, lines[-1].split(",")[:2])) if lines else None
+
+            wait(lambda: latest() == (stream, 1080))
+            wait(
+                lambda: (records[-1]["width"], records[-1]["height"]) == (browser, 1080)
             )
+            assert probe.poll() is None and records[-1]["session"] == same_page
+            print(f"{engine} browser={browser}x1080 receiver={stream}x1080", flush=True)
 
-        wait(isolated)
+        try:
+            click("Browser output")
+            apply_width(1600)
+            sizes(1600, 1080)
+            click("Stream output")
+            apply_width(1600)
+            control(hwnd, "Independent sizes")
+            sizes(1600, 1600)
+            for side, sync in [
+                ("Stream output", "Sync to browser"),
+                ("Browser output", "Sync to stream"),
+            ]:
+                click(side)
+                click(sync)
+                control(hwnd, "Sizes linked")
+                click("Stream output")
+                # The top-left marker spans one fifth of the fitted square.
+                x = copy_bounds[0] + round(2.5 * (copy_bounds[2] - copy_bounds[0]))
+                y = copy_bounds[1] + round(2.5 * (copy_bounds[3] - copy_bounds[1]))
+                before = pair(copy)["stream"]
+                wheel((x, y), 1)
+                wait(
+                    lambda: (
+                        pair(copy)["stream"]["zoom_over_fit"] > before["zoom_over_fit"]
+                    )
+                )
+                before = pair(copy)["stream"]
+                drag((x, y), (x + 20, y + 14))
+                wait(lambda: pair(copy)["stream"]["center_uv"] != before["center_uv"])
+                click("Browser output")
+                apply_width(1920)
+                sizes(1920, 1920)
+                click("Undo")
+                sizes(1600, 1600)
+                click("Undo")
+                control(hwnd, "Independent sizes")
+                click("Redo")
+                control(hwnd, "Sizes linked")
+                click("Undo")
+            click("Undo")
+            sizes(1600, 1080)
+            click("Undo")
+            sizes(1920, 1080)
+            control(hwnd, copy.name)
+        finally:
+            (profile / "panel-finished").touch()
+            try:
+                assert probe.wait(6) == 0
+            finally:
+                if probe.poll() is None:
+                    probe.kill()
+                    probe.wait()
         # At minimum client width the compact Properties drawer stays closed.
         dpi = u.GetDpiForWindow(hwnd) / 96
         u.SetWindowPos(hwnd, None, 0, 0, round(840 * dpi), round(560 * dpi), 6)
@@ -311,10 +513,13 @@ def exercise(engine, profile):
 
 if __name__ == "__main__":
     for engine in sys.argv[1:] or ["webview2", "cef"]:
-        with tempfile.TemporaryDirectory(
-            prefix="url2spout-tools-", ignore_cleanup_errors=True
-        ) as tmp:
-            exercise(engine, Path(tmp))
+        with (
+            tempfile.TemporaryDirectory(
+                prefix="url2spout-tools-", ignore_cleanup_errors=True
+            ) as tmp,
+            observed_page() as (address, records),
+        ):
+            exercise(engine, Path(tmp), address, records)
         from test_pointer_tools import exercise_pointer
 
         with tempfile.TemporaryDirectory(

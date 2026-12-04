@@ -121,6 +121,7 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         hwnd = wait(lambda: window_for(proc.pid), 60)
         u.ShowWindow(hwnd, 9)
         u.SetForegroundWindow(hwnd)
+        wait(lambda: u.GetForegroundWindow() == hwnd)
         u.PostMessageW(hwnd, 7, 0, 0)
         time.sleep(0.3)
         print(engine, hwnd, "foreground", u.GetForegroundWindow(), flush=True)
@@ -137,6 +138,7 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
             mouse(hwnd, 0x202, x, y)
 
         def key(code):
+            assert u.GetForegroundWindow() == hwnd, "test window lost keyboard focus"
             u.keybd_event(code, 0, 0, 0)
             time.sleep(0.05)
             u.keybd_event(code, 0, 2, 0)
@@ -179,7 +181,7 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         )
         if os.getenv("URL2SPOUT_HIDDEN_DRAG_ONLY") == "1":
             click_control(hwnd, "Hide preview" if bounds(hwnd) else "Show preview")
-            wait(lambda: not bounds(hwnd) and json.loads((profile / "workspace-session.json").read_text())["preferences"]["energy_saving"])
+            wait(lambda: not bounds(hwnd) and json.loads((profile / "workspace-session.json").read_text())["preferences"].get("energy_saving", False))
             for cancel in (True, False):
                 mouse(hwnd, 0x200, x + 1, y + 1)
                 mouse(hwnd, 0x201, x + 1, y + 1)
@@ -528,9 +530,12 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         wait(lambda: samples()[-1][:2] == dims and samples()[-1][4] == 185)
         assert all(r[:2] in [(1000, 600), dims] for r in samples())
         # Undo, pause, then repeat the edit. Preview reflows while output is paused.
+        assert u.GetForegroundWindow() == hwnd
         u.keybd_event(17, 0, 0, 0)
-        key(90)
-        u.keybd_event(17, 0, 2, 0)
+        try:
+            key(90)
+        finally:
+            u.keybd_event(17, 0, 2, 0)
         wait_purple()
         wait(lambda: samples()[-1][:2] == (1000, 600))
         click_control(hwnd,"Pause output · Resize QA","Button")
@@ -562,6 +567,7 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         if os.getenv("URL2SPOUT_TEST_PREVIEW_DELAY") == "1":
 
             def chord(code):
+                assert u.GetForegroundWindow() == hwnd
                 u.keybd_event(17, 0, 0, 0)
                 try:
                     key(code)
