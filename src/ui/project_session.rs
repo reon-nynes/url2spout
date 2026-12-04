@@ -192,6 +192,7 @@ impl App {
     }
     pub(super) fn request_action(&mut self, action: PendingAction, ctx: &egui::Context) {
         if !self.quitting {
+            self.release_input();
             self.cancel_resize();
             let next = self
                 .session
@@ -298,6 +299,7 @@ impl App {
                 return;
             }
         };
+        self.release_input();
         self.remember_running();
         self.flush_workspace();
         self.cancel_resize();

@@ -107,8 +107,16 @@ pub struct Api {
     pub place_preview: extern "C" fn(u64, isize, PreviewPlacement) -> i32,
     pub detach_preview: extern "C" fn(u64),
     pub move_preview: extern "C" fn(u64, PreviewPlacement) -> i32,
+    page_input: extern "C" fn(u64, crate::browser_input::InputKind, *const c_char),
 }
 impl Api {
+    pub(crate) fn input(&self, id: u64, event: crate::browser_input::BrowserInput) {
+        let (kind, params) = event.protocol();
+        // JSON escapes embedded nulls, including a pasted U+0000.
+        let params = CString::new(params.to_string()).unwrap();
+        (self.page_input)(id, kind, params.as_ptr());
+    }
+
     pub fn start(&self, s: &Source, transparent: bool) -> Result<Stats, String> {
         s.validate()?;
         let url = CString::new(s.location()?).map_err(|_| "Invalid address")?;
@@ -163,6 +171,7 @@ pub(crate) mod test_backend {
 
     #[derive(Debug, PartialEq)]
     pub(crate) enum Event {
+        Input(u64, crate::browser_input::InputKind),
         Begin(u64),
         Offer(u64, u32, u32),
         End(u64, OutputSizes, i32),
@@ -206,6 +215,7 @@ pub(crate) mod test_backend {
         place_preview: no_place,
         detach_preview: noop_detach,
         move_preview: no_move,
+        page_input: no_input,
     };
 
     extern "C" fn navigate_page(id: u64, url: *const c_char) -> i32 {
@@ -221,6 +231,9 @@ pub(crate) mod test_backend {
     }
     extern "C" fn end_resize(id: u64, sizes: OutputSizes, c: i32) {
         EVENTS.with_borrow_mut(|e| e.push(Event::End(id, sizes, c)));
+    }
+    extern "C" fn no_input(id: u64, kind: crate::browser_input::InputKind, _: *const c_char) {
+        EVENTS.with_borrow_mut(|e| e.push(Event::Input(id, kind)));
     }
     extern "C" fn no_pause(_: u64, _: i32) {}
     extern "C" fn no_reload(_: u64) {}

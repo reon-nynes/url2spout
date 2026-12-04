@@ -8,6 +8,7 @@ use std::path::Path;
 mod chrome;
 mod lifecycle;
 mod output_tools;
+mod page_input;
 use crate::native::PreviewPlacement;
 use crate::workspace_state::{ViewPair, ViewPose};
 use crate::{
@@ -134,6 +135,8 @@ struct App {
     quitting: bool,
     resize_owner: Option<u64>,
     tool: ToolMode,
+    page_input: page_input::PageInput,
+    input_target: Option<page_input::InputTarget>,
     fallback_views: BTreeMap<WorkspaceKey, BTreeMap<String, ViewPair>>,
     transform: transform::Transform,
     preview: Option<egui::TextureHandle>,
@@ -208,6 +211,8 @@ impl App {
             quitting: false,
             resize_owner: None,
             tool: ToolMode::default(),
+            page_input: Default::default(),
+            input_target: None,
             fallback_views: BTreeMap::new(),
             transform: transform::Transform::default(),
             preview: None,
@@ -281,7 +286,14 @@ impl App {
             _ => {}
         }
     }
+    fn release_input(&mut self) {
+        self.input_target = None;
+        self.page_input
+            .release(|id, e| self.runtime.api.input(id, e));
+    }
+
     fn select(&mut self, id: Option<u64>) {
+        self.release_input();
         self.flush_workspace();
         self.cancel_resize();
         self.selected = id;
@@ -340,6 +352,9 @@ impl App {
         }
     }
     fn commit_source(&mut self, next: Source, record: bool) -> Result<(), String> {
+        if self.input_target.is_some_and(|t| t.id == next.id) {
+            self.release_input();
+        }
         let current = self
             .session
             .doc
@@ -794,11 +809,25 @@ impl App {
                 ui.separator();
                 self.output_toolbar(ui, &s);
                 ui.horizontal(|ui| {
-                    ui.small(if s.sizes_linked {
-                        l.t("Sizes linked", "尺寸已同步")
+                    if self.tool == ToolMode::BrowserPointer {
+                        ui.colored_label(
+                            appearance::accent(ui.visuals().dark_mode),
+                            l.t("Interacting with page", "正在与网页交互"),
+                        );
+                        if ui
+                            .small_button(l.t("Exit", "退出"))
+                            .on_hover_text(l.t("Return to Main (Esc)", "返回主工具（Esc）"))
+                            .clicked()
+                        {
+                            self.set_tool(ToolMode::BrowserMain);
+                        }
                     } else {
-                        l.t("Independent sizes", "尺寸独立")
-                    });
+                        ui.small(if s.sizes_linked {
+                            l.t("Sizes linked", "尺寸已同步")
+                        } else {
+                            l.t("Independent sizes", "尺寸独立")
+                        });
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let label = if self.config.energy_saving {
                             l.t("Show preview", "显示预览")
@@ -873,7 +902,18 @@ impl App {
                         self.transform.cancel().into_iter().collect(),
                     )
                 } else {
-                    self.transform.interact(ui, s.id, area, size, &mut pose)
+                    // A handle press can switch tools before this frame runs. Keep
+                    // the same widget ID registered in both modes for egui hit testing.
+                    if self.tool == ToolMode::BrowserPointer {
+                        ui.interact(
+                            area.intersect(ui.clip_rect()),
+                            ui.id().with(("output-transform", s.id)),
+                            egui::Sense::drag(),
+                        );
+                        (transform::page_rect(area, size, pose), Vec::new())
+                    } else {
+                        self.transform.interact(ui, s.id, area, size, &mut pose)
+                    }
                 };
                 let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
                 let can_preview = self.can_preview(s.id, minimized);
@@ -956,6 +996,19 @@ impl App {
                         self.next_preview = Instant::now() + Duration::from_millis(100);
                     }
                 }
+                self.input_target = (self.tool == ToolMode::BrowserPointer
+                    && !blocked
+                    && can_preview
+                    && active.is_some_and(|a| {
+                        !a.paused && a.stats.failed == 0 && a.stats.browser_frames > 0
+                    })
+                    && (direct || self.preview.is_some()))
+                .then(|| page_input::InputTarget {
+                    id: s.id,
+                    page: rect,
+                    clip: area.intersect(ui.clip_rect()),
+                    css: (dims / s.canvas.scale).round().max(Vec2::splat(1.)),
+                });
                 let painter = ui.painter_at(rect.intersect(area));
                 painter.rect_filled(rect, 3., Color32::from_rgb(51, 57, 58));
                 if can_preview && (direct || self.preview.is_some()) {
@@ -1196,6 +1249,52 @@ impl App {
     }
 }
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let valid = self.tool == ToolMode::BrowserPointer
+            && !self.history_modal(ctx)
+            && !ctx.memory(|m| m.any_popup_open())
+            && !self.config.energy_saving
+            && !self.hidden
+            && !raw.viewport().minimized.unwrap_or(false)
+            && !raw.viewport().close_requested()
+            && raw.screen_rect.is_none_or(|r| r == ctx.screen_rect());
+        let target =
+            self.input_target.filter(|t| {
+                valid
+                    && self.selected == Some(t.id)
+                    && self.runtime.active.get(&t.id).is_some_and(|a| {
+                        !a.paused && a.stats.failed == 0 && a.stats.browser_frames > 0
+                    })
+            });
+        let was_focused = self.page_input.focused();
+        let exit = self
+            .page_input
+            .route(raw, target, |id, e| self.runtime.api.input(id, e));
+        if !was_focused && self.page_input.focused() {
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
+        if exit
+            || (self.tool == ToolMode::BrowserPointer
+                && valid
+                && target.is_none()
+                && raw.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key {
+                            key: egui::Key::Escape,
+                            pressed: true,
+                            ..
+                        }
+                    )
+                }))
+        {
+            self.set_tool(ToolMode::BrowserMain);
+        }
+    }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(tray) = &self.tray {
             if tray.restored.swap(false, Ordering::AcqRel) {
@@ -1230,6 +1329,7 @@ impl eframe::App for App {
         }
         self.check_workspace_flush(ctx);
         if self.hidden {
+            self.release_input();
             return;
         }
         ctx.set_theme(if self.config.dark {
@@ -1268,6 +1368,7 @@ impl eframe::App for App {
             self.run_history(dir);
         }
         if self.session.pending.is_some() {
+            self.release_input();
             if let Some((id, _)) = self.placed.take() {
                 (self.runtime.api.detach_preview)(id);
             }
@@ -1317,6 +1418,7 @@ impl eframe::App for App {
             });
         });
         if self.session.pending.is_some() {
+            self.release_input();
             if let Some((id, _)) = self.placed.take() {
                 (self.runtime.api.detach_preview)(id);
             }
@@ -1330,6 +1432,12 @@ impl eframe::App for App {
             self.home(ctx);
             self.dialogs(ctx);
         }
+        if self.history_modal(ctx)
+            || ctx.memory(|m| m.any_popup_open())
+            || self.input_target.is_none()
+        {
+            self.release_input();
+        }
         self.check_workspace_flush(ctx);
         if !self.runtime.active.is_empty() {
             ctx.request_repaint_after(if self.config.energy_saving {
@@ -1340,6 +1448,7 @@ impl eframe::App for App {
         }
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.release_input();
         self.cancel_resize();
         self.remember_running();
         self.flush_workspace();
@@ -1458,6 +1567,8 @@ mod history_tests {
             quitting: false,
             resize_owner: None,
             tool: ToolMode::default(),
+            page_input: Default::default(),
+            input_target: None,
             fallback_views: BTreeMap::new(),
             transform: transform::Transform::default(),
             preview: None,

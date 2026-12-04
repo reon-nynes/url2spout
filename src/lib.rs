@@ -1,4 +1,5 @@
 mod appearance;
+mod browser_input;
 pub mod config;
 #[cfg(feature = "verification")]
 #[path = "../tests/support/driver.rs"]
@@ -21,7 +22,7 @@ pub mod workspace_state;
 ///
 /// # Safety
 /// The host must supply the C ABI table from native/bridge.h for the entire call.
-pub unsafe extern "C" fn url2spout_run_v6(api: *const native::Api) -> i32 {
+pub unsafe extern "C" fn url2spout_run_v7(api: *const native::Api) -> i32 {
     let Some(api) = api.as_ref() else { return 2 };
     std::panic::catch_unwind(|| {
         #[cfg(feature = "verification")]

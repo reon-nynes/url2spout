@@ -1,4 +1,5 @@
 #include "bridge.h"
+#include "page_input.h"
 #include "preview_moves.h"
 #include "texture_preview.h"
 #include "viewport_offers.h"
@@ -6,6 +7,7 @@
 #include "graphics.h"
 #include "include/cef_browser.h"
 #include "include/cef_client.h"
+#include "include/cef_parser.h"
 #include "include/cef_request_context.h"
 #include "include/cef_task.h"
 #ifdef URL2SPOUT_VERIFY
@@ -48,7 +50,8 @@ class Page final : public CefClient,
                    public CefRenderHandler,
                    public CefLifeSpanHandler,
                    public CefLoadHandler,
-                   public CefRequestHandler {
+                   public CefRequestHandler,
+                   public CefDevToolsMessageObserver {
 public:
   explicit Page(const Options &o)
       : url(o.url), script(o.style_script), width(o.sizes.browser_w),
@@ -152,13 +155,49 @@ public:
                      bool *) override {
     return true;
   }
+  std::deque<InputCommand> inputs;
+  CefRefPtr<CefRegistration> input_observer;
+  int pending_input = 0;
+  std::shared_ptr<std::promise<void>> input_finished;
+  void dispatch_input() {
+    while (!pending_input && !inputs.empty() && browser && !stopping) {
+      auto cmd = std::move(inputs.front());
+      inputs.pop_front();
+      input_finished = std::move(cmd.finished);
+      auto value = CefParseJSON(cmd.params, JSON_PARSER_RFC);
+      if (value && value->GetType() == VTYPE_DICTIONARY)
+        pending_input = browser->GetHost()->ExecuteDevToolsMethod(
+            0, input_method(cmd.kind), value->GetDictionary());
+    }
+  }
+  void OnDevToolsMethodResult(CefRefPtr<CefBrowser> b, int id, bool,
+                              const void *, size_t) override {
+    if (browser && b->IsSame(browser) && pending_input == id) {
+      if (input_finished)
+        input_finished->set_value();
+      input_finished.reset();
+      pending_input = 0;
+      dispatch_input();
+    }
+  }
+  void OnDevToolsAgentDetached(CefRefPtr<CefBrowser> b) override {
+    if (browser && b->IsSame(browser)) {
+      pending_input = 0;
+      inputs.clear();
+    }
+  }
   void OnAfterCreated(CefRefPtr<CefBrowser> b) override {
+    input_observer = nullptr;
+    inputs.clear();
+    pending_input = 0;
     browser = b;
     ++open_browsers;
   }
   void OnBeforeClose(CefRefPtr<CefBrowser> b) override {
-    if (browser && b->IsSame(browser))
+    if (browser && b->IsSame(browser)) {
+      input_observer = nullptr;
       browser = nullptr;
+    }
     --open_browsers;
   }
   void GetViewRect(CefRefPtr<CefBrowser>, CefRect &rect) override {
@@ -565,6 +604,21 @@ void detach_preview(uint64_t id) {
       it->second->display.detach();
   });
 }
+void page_input(uint64_t id, InputKind kind, const char *params) {
+  submit_input(kind, params, [&](InputCommand cmd) {
+    on_ui([&] {
+      auto it = pages.find(id);
+      if (it == pages.end() || !it->second->browser)
+        return;
+      auto p = it->second;
+      if (!p->input_observer)
+        p->input_observer =
+            p->browser->GetHost()->AddDevToolsMessageObserver(p);
+      p->inputs.push_back(std::move(cmd));
+      p->dispatch_input();
+    });
+  });
+}
 class CacheDone final : public CefCompletionCallback {
 public:
   std::promise<void> promise;
@@ -582,20 +636,10 @@ int clear_cache() {
 }
 } // namespace
 extern const Api browser_api = {
-    open,
-    close,
-    pause,
-    reload,
-    style,
-    resize,
-    stats,
-    preview,
-    clear_cache,
-    navigate,
-    begin_resize,
-    offer_viewport,
-    end_resize,
-    place_preview, detach_preview, move_preview};
+    open,         close,          pause,      reload,        style,
+    resize,       stats,          preview,    clear_cache,   navigate,
+    begin_resize, offer_viewport, end_resize, place_preview, detach_preview,
+    move_preview, page_input};
 void close_all_browsers() {
   on_ui([] {
     for (auto &item : pages)

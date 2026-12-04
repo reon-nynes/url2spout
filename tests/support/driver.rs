@@ -116,6 +116,21 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         ))?;
     }
     runtime.start(&a, true)?;
+    if kind == "PointerPaste" {
+        // Exercise the Unicode text path used by egui's owned Paste event
+        // without reading or altering the operator's Windows clipboard.
+        use crate::browser_input::BrowserInput;
+        wait_for_start("input fixture loaded", || {
+            profile.join("paste-ready").is_file() && api.snapshot(1).browser_frames > 0
+        })?;
+        api.input(1, BrowserInput::Focus(true));
+        api.input(1, BrowserInput::Text("水 · \"Ω\"".into()));
+        wait("page received exactly one insertion", || {
+            profile.join("paste-received").is_file()
+        })?;
+        api.input(1, BrowserInput::Focus(false));
+        return Ok(());
+    }
     std::fs::write(profile.join("step"), "waiting for first paint").map_err(|e| e.to_string())?;
     if kind == "ResizeWatchdog" {
         (api.begin_resize)(1);

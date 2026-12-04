@@ -199,14 +199,29 @@ int main(int argc, char **argv) {
           return abs(p[0] - b) <= 1 && abs(p[1] - g) <= 1 &&
                  abs(p[2] - r) <= 1 && abs(p[3] - a) <= 1;
         };
-        bool cyan = phase == "dual-resumed";
+        bool cyan = phase == "dual-resumed" || phase == "dual-clicked";
         if (sample(w / 10, h / 10, cyan ? 0 : 255, cyan ? 255 : 0,
                    cyan ? 255 : 0, 255) &&
             sample(w * 9 / 10, h / 10, 0, 255, 0, 255) &&
             sample(w / 10, h * 9 / 10, 0, 0, 255, 255) &&
             sample(w * 9 / 10, h * 9 / 10, 128, 128, 0, 128) &&
-            sample(w / 2, h / 2, 0, 0, 0, 0))
+            sample(w / 2, h / 2, 0, 0, 0, 0)) {
+          // With the static fixture, entering Pointer may change every local
+          // control and still must leave every byte of the live texture alone.
+          if (phase == "dual-pointer-before" || phase == "dual-pointer-active") {
+            const auto file = std::filesystem::path(std::getenv("URL2SPOUT_PROFILE")) / "pointer-baseline.bgra";
+            if (phase == "dual-pointer-before") {
+              std::ofstream out(file, std::ios::binary);
+              out.write(reinterpret_cast<const char *>(image.data()), image.size());
+              return out ? 0 : 44;
+            }
+            std::vector<unsigned char> baseline(image.size());
+            std::ifstream input(file, std::ios::binary);
+            if (!input.read(reinterpret_cast<char *>(baseline.data()), baseline.size()) || baseline != image)
+              return 44;
+          }
           return 0;
+        }
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(15));
     }

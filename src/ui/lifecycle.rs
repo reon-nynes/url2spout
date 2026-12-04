@@ -17,6 +17,9 @@ impl App {
         if old == state {
             return Ok(());
         }
+        if self.selected == Some(id) {
+            self.release_input();
+        }
         if self.resize_owner == Some(id) {
             self.cancel_resize();
         }
@@ -107,6 +110,7 @@ impl App {
             .unwrap()
             .label
             .clone();
+        self.release_input();
         self.runtime.pause_all();
         self.history.push(Entry::Playback {
             focus,

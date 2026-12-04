@@ -20,6 +20,7 @@ struct Stats {
 struct PreviewRect {
   int32_t left, top, right, bottom;
 };
+enum class InputKind : uint32_t { Focus, Mouse, Key, Text, Blur };
 struct Api {
   int (*open)(uint64_t, const Options *, Stats *);
   void (*close)(uint64_t);
@@ -43,4 +44,5 @@ struct Api {
   void (*detach_preview)(uint64_t);
   // Geometry only. A view change must use synchronous place_preview.
   int (*move_preview)(uint64_t, Placement);
+  void (*page_input)(uint64_t, InputKind, const char *params);
 };

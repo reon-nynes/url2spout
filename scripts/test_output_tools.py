@@ -1,4 +1,4 @@
-"""Physical Main-tool and persistence checks with an independent Spout receiver."""
+"""Physical Main, Pointer and persistence checks with an independent Spout receiver."""
 
 import ctypes as C
 from ctypes import wintypes as W
@@ -315,3 +315,9 @@ if __name__ == "__main__":
             prefix="url2spout-tools-", ignore_cleanup_errors=True
         ) as tmp:
             exercise(engine, Path(tmp))
+        from test_pointer_tools import exercise_pointer
+
+        with tempfile.TemporaryDirectory(
+            prefix="url2spout-pointer-", ignore_cleanup_errors=True
+        ) as tmp:
+            exercise_pointer(engine, Path(tmp))

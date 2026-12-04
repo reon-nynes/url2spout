@@ -1,6 +1,7 @@
 #include "bridge.h"
 #include "desktop_preview.h"
 #include "graphics.h"
+#include "page_input.h"
 #include "preview_moves.h"
 #include "snapshot.h"
 #include "texture_preview.h"
@@ -399,6 +400,32 @@ struct Page : std::enable_shared_from_this<Page> {
   }
   using Json = winrt::Windows::Data::Json::JsonObject;
   using JsonValue = winrt::Windows::Data::Json::JsonValue;
+  std::deque<InputCommand> inputs;
+  bool input_inflight = false;
+  void dispatch_input() {
+    while (!input_inflight && !inputs.empty() && web && !stopped) {
+      auto cmd = std::move(inputs.front());
+      inputs.pop_front();
+      input_inflight = true;
+      auto hr = web->CallDevToolsProtocolMethod(
+          to_hstring(input_method(cmd.kind)).c_str(),
+          to_hstring(cmd.params).c_str(),
+          Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+              [weak = weak_from_this(),
+               done = std::move(cmd.finished)](HRESULT, LPCWSTR) -> HRESULT {
+                if (done)
+                  done->set_value();
+                if (auto self = weak.lock()) {
+                  self->input_inflight = false;
+                  self->dispatch_input();
+                }
+                return S_OK;
+              })
+              .Get());
+      if (FAILED(hr))
+        input_inflight = false;
+    }
+  }
   using FenceStep = std::function<void(Page &, const Json &)>;
   // All replies belong to a single controller revision. A navigation or a
   // subsequent resize invalidates the entire chain, including a late reply.
@@ -1081,6 +1108,16 @@ void detach_preview(uint64_t id) {
   placements.detach(id);
   with_page(id, [](Page &p) { p.detach_display(); });
 }
+void page_input(uint64_t id, InputKind kind, const char *params) {
+  submit_input(kind, params, [&](InputCommand cmd) {
+    with_page(id, [&](Page &p) {
+      if (!p.web || p.stopped)
+        return;
+      p.inputs.push_back(std::move(cmd));
+      p.dispatch_input();
+    });
+  });
+}
 using CacheResult = std::shared_ptr<std::promise<bool>>;
 HRESULT clear_disk_cache(ICoreWebView2 *web,
                          ComPtr<ICoreWebView2Controller> temporary,
@@ -1140,10 +1177,11 @@ int cache() {
   return SUCCEEDED(hr) && result.wait_for(15s) == std::future_status::ready &&
          result.get();
 }
-const Api api = {open_page,  close_page,    pause_page,   reload_page,
-                 style_page, resize_page,   stats,        preview,
-                 cache,      navigate_page, begin_resize, offer_viewport,
-                 end_resize, place_preview, detach_preview, move_preview};
+const Api api = {open_page,  close_page,    pause_page,     reload_page,
+                 style_page, resize_page,   stats,          preview,
+                 cache,      navigate_page, begin_resize,   offer_viewport,
+                 end_resize, place_preview, detach_preview, move_preview,
+                 page_input};
 
 void browser_thread(HINSTANCE instance, std::promise<std::string> ready) {
   bool started = false;
@@ -1223,7 +1261,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (!ui)
       throw_last_error();
     auto run = reinterpret_cast<int (*)(const Api *)>(
-        GetProcAddress(ui, "url2spout_run_v6"));
+        GetProcAddress(ui, "url2spout_run_v7"));
     if (!run)
       throw_last_error();
     std::promise<std::string> ready;

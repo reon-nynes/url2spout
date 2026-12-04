@@ -21,6 +21,7 @@ impl ToolMode {
 impl App {
     pub(super) fn set_tool(&mut self, tool: ToolMode) {
         if self.tool != tool {
+            self.release_input();
             self.cancel_resize();
             self.tool = tool;
         }
@@ -139,7 +140,21 @@ Hold Shift to keep proportions · Esc cancels a resize",
                 });
             }
             if self.tool.view() == OutputView::Browser {
-                ui.add_enabled(false, egui::Button::new(l.t("Pointer", "指针")).small());
+                let live = self.runtime.active.get(&s.id).is_some_and(|a| {
+                    !a.paused && a.stats.failed == 0 && a.stats.browser_frames > 0
+                }) && !self.config.energy_saving;
+                if ui
+                    .add_enabled(
+                        live,
+                        egui::Button::new(l.t("Pointer", "指针"))
+                            .small()
+                            .selected(self.tool == ToolMode::BrowserPointer),
+                    )
+                    .on_hover_text(l.t("Interact with the live web page", "与当前网页交互"))
+                    .clicked()
+                {
+                    self.set_tool(ToolMode::BrowserPointer);
+                }
             }
             if ui.small_button(l.t("Fit view", "适配视图")).clicked() {
                 self.cancel_resize();
