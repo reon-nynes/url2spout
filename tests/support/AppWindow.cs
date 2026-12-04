@@ -67,6 +67,19 @@ public static class AppWindow {
     if(!ClientToScreen(hwnd,ref point))throw new InvalidOperationException("Could not locate Quit button");
     Click(hwnd,point);
   }
+  public static void ChooseTrayQuit(uint pid) {
+    var tray=FindTray(pid);
+    if(tray==IntPtr.Zero || !PostMessage(tray,6002,IntPtr.Zero,(IntPtr)0x204))
+      throw new InvalidOperationException("Test tray icon unavailable");
+    var deadline=System.Diagnostics.Stopwatch.StartNew();
+    IntPtr menu;
+    do {
+      menu=FindClass(pid,"#32768");
+      if(menu!=IntPtr.Zero) { ClickQuitMenuItem(menu); return; }
+      System.Threading.Thread.Sleep(80);
+    } while(deadline.ElapsedMilliseconds<8000);
+    throw new InvalidOperationException("Right-click did not open the test tray menu");
+  }
   public static void ClickQuitMenuItem(IntPtr popup) {
     IntPtr menu=SendMessage(popup,0x01e1,IntPtr.Zero,IntPtr.Zero); // MN_GETHMENU
     Rect r;

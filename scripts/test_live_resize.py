@@ -18,6 +18,8 @@ from desktop_probe import (
     performance_counter,
     counter_frequency,
 )
+from project_fixture import write_project
+from desktop_controls import click_control, client_point, control, elements, find
 from resize_timing import first_visible, capture_path
 
 repo = Path(__file__).resolve().parents[1]
@@ -99,20 +101,8 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         css="",
         canvas=dict(width=1000, height=600, fps=30, scale=page_scale),
     )
-    settings = profile / "sources.json"
-    settings.write_text(
-        json.dumps(
-            dict(
-                sources=[
-                    source,
-                    dict(source, id=2, label="Stopped", name=name + "-stopped"),
-                ],
-                autostart=True,
-                last_running=[1],
-            )
-        ),
-        encoding="utf-8",
-    )
+    settings = write_project(profile, [source, dict(source, id=2, label="Stopped", name=name + "-stopped")], [1])
+    saved_project = settings.read_bytes()
     app = Path(
         os.getenv("URL2SPOUT_TEST_APP", repo / f"dist-{engine}/url2spout.exe")
     ).resolve()
@@ -152,7 +142,13 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
             u.keybd_event(code, 0, 2, 0)
 
         def canvas():
-            return json.loads(settings.read_text())["sources"][0]["canvas"]
+            # Read exact applied dimensions from the visible status. CSS viewport
+            # dimensions are rounded independently at fractional page scales.
+            for n in elements(hwnd):
+                match = re.match(r"(\d+) × (\d+) +·",n["name"])
+                if match:
+                    return dict(width=int(match[1]), height=int(match[2]))
+            raise AssertionError("Selected source has no visible size")
 
         def reads():
             rows = (profile / "metrics.tsv").read_text().splitlines()
@@ -182,8 +178,8 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
             (profile / "metrics.tsv").read_text().splitlines()[-1], mode
         )
         if os.getenv("URL2SPOUT_HIDDEN_DRAG_ONLY") == "1":
-            click(835, 158)
-            wait(lambda: not bounds(hwnd) and json.loads(settings.read_text())["energy_saving"])
+            click_control(hwnd, "Hide preview" if bounds(hwnd) else "Show preview")
+            wait(lambda: not bounds(hwnd) and json.loads((profile / "workspace-session.json").read_text())["preferences"]["energy_saving"])
             for cancel in (True, False):
                 mouse(hwnd, 0x200, x + 1, y + 1)
                 mouse(hwnd, 0x201, x + 1, y + 1)
@@ -194,7 +190,7 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
                 assert len(held) > 5 and all(r[:2] == (1000, 600) for r in held), held
                 assert len({r[3:6] for r in held}) > 3, held
                 assert all(s[:2] == initial_css for s in observed), observed
-                assert canvas()["width"] == 1000
+                assert settings.read_bytes() == saved_project
                 if cancel:
                     key(27)
                 mouse(hwnd, 0x202, x - 38, y + 20)
@@ -203,13 +199,14 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
                     assert canvas()["width"] == 1000 and samples()[-1][:2] == (1000, 600)
                 else:
                     wait(lambda: canvas()["width"] < 1000)
-                    size = (canvas()["width"], canvas()["height"])
+                    size = tuple(canvas().values())
                     wait(lambda: samples()[-1][:2] == size)
                     assert len({v[2] for v in observed}) == 1
                 print(engine, "hidden drag", "cancel" if cancel else "commit",
                       "distinct receiver pixels", len({r[3:6] for r in held}), "final", samples()[-1][:2], flush=True)
             (profile / "panel-finished").touch()
             assert probe.wait(5) == 0
+            assert settings.read_bytes() == saved_project
             continue
         if os.getenv("URL2SPOUT_BREAKPOINT_ONLY") == "1":
             frequency = counter_frequency()
@@ -367,20 +364,8 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
                 assert 0xC9DA8E in colors, (corner_x, corner_y)
 
         # A stopped selection, minimizing, and hiding must tear down direct presentation.
-        def first_selected():
-            a = (screen_color(hwnd, *point(20, 146)) >> 8) & 255
-            b = (screen_color(hwnd, *point(20, 204)) >> 8) & 255
-            return a > b
-
         def choose_row(first):
-            y = 154 if first else 220
-            click(65, y)
-            if first_selected() != first:
-                # Only retry when the sidebar still shows the previous selection.
-                time.sleep(0.3)
-                if first_selected() != first:
-                    click(65, y)
-            wait(lambda: first_selected() == first, 3)
+            click_control(hwnd, "Resize QA" if first else "Stopped","Button")
 
         choose_row(False)
         wait(lambda: not bounds(hwnd))
@@ -398,24 +383,29 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         u.ShowWindow(hwnd, 9)
         u.SetForegroundWindow(hwnd)
         wait_purple()
-        click(835, 158)
+        click_control(hwnd, "Hide preview" if bounds(hwnd) else "Show preview")
         wait(lambda: not bounds(hwnd))
         hidden_reads = reads()
         time.sleep(1.2)
         assert hidden_reads == reads()
         assert (profile / "metrics.tsv").read_text().splitlines()[-1].split()[5] == "0"
-        click(835, 158)
+        click_control(hwnd, "Hide preview" if bounds(hwnd) else "Show preview")
         wait_purple()
         # Move a delete confirmation across the page and click its Cancel button there.
-        click(185, 220)
-        mouse(hwnd, 0x200, *point(380, 83))
-        mouse(hwnd, 0x201, *point(380, 83))
-        mouse(hwnd, 0x200, *point(540, 343))
-        mouse(hwnd, 0x202, *point(540, 343))
-        time.sleep(0.4)
-        c = screen_color(hwnd, *point(432, 444))
-        assert ((c >> 8) & 255) != 18, ("dialog hidden under page", hex(c))
-        click(432, 444)
+        click_control(hwnd,"Delete source · Stopped","Button")
+        heading = control(hwnd,"Delete this source?","Text")
+        cx,cy = client_point(hwnd,heading)
+        dest = ((x+x0)//2,(y+y0)//2)
+        mouse(hwnd,0x200,cx,cy)
+        mouse(hwnd,0x201,cx,cy)
+        mouse(hwnd,0x200,*dest)
+        mouse(hwnd,0x202,*dest)
+        cancel = control(hwnd,"Cancel","Button")
+        xx, yy = client_point(hwnd,cancel)
+        assert x0 < xx < x and y0 < yy < y, "delete confirmation did not move over the preview"
+        c = screen_color(hwnd,xx,yy)
+        assert ((c >> 8) & 255) != 18, ("dialog hidden under page",hex(c))
+        click_control(hwnd,"Cancel","Button")
         wait_purple()
         # Expand over the inspector; the underlying page must stop at the panel edge.
         mouse(hwnd, 0x200, x + 1, y + 1)
@@ -441,7 +431,7 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         mouse(hwnd, 0x200, x + 1, y + 1)
         wait_purple()
         mouse(hwnd, 0x202, x + 1, y + 1)
-        assert canvas()["width"] == 1000 and saved_at == settings.stat().st_mtime_ns
+        assert settings.read_bytes() == saved_project and saved_at == settings.stat().st_mtime_ns
         # Cancel a real drag across the breakpoint.
         mouse(hwnd, 0x200, x + 1, y + 1)
         mouse(hwnd, 0x201, x + 1, y + 1)
@@ -530,7 +520,7 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
             completed[6:8],
             flush=True,
         )
-        dims = (canvas()["width"], canvas()["height"])
+        dims = tuple(canvas().values())
         wait(lambda: samples()[-1][:2] == dims and samples()[-1][4] == 185)
         assert all(r[:2] in [(1000, 600), dims] for r in samples())
         # Undo, pause, then repeat the edit. Preview reflows while output is paused.
@@ -539,7 +529,7 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         u.keybd_event(17, 0, 2, 0)
         wait_purple()
         wait(lambda: samples()[-1][:2] == (1000, 600))
-        click(155, 162)
+        click_control(hwnd,"Pause output · Resize QA","Button")
         time.sleep(0.4)
         mark = len(samples())
         time.sleep(0.35)
@@ -554,8 +544,9 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         wait(lambda: canvas()["width"] != 1000)
         time.sleep(0.4)
         assert samples()[-1] == frozen
-        click(155, 162)
-        wait(lambda: samples()[-1][:2] == (canvas()["width"], canvas()["height"]))
+        click_control(hwnd,"Resume output · Resize QA","Button")
+        resumed_size = tuple(canvas().values())
+        wait(lambda: samples()[-1][:2] == resumed_size)
         if os.getenv("URL2SPOUT_TEST_PREVIEW_DELAY") == "1":
 
             def chord(code):
@@ -631,6 +622,7 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         assert len({v[2] for v in observed}) == 1
         (profile / "panel-finished").touch()
         assert probe.wait(5) == 0
+        assert settings.read_bytes() == saved_project
         print(
             "PASS visible preview, frozen receiver, clipping, handles, modal, hidden, paused, and restored output",
             observed[-1],
@@ -646,7 +638,13 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
         u.SetCursorPos(saved_cursor.x, saved_cursor.y)
         try:
             if hwnd and proc.poll() is None:
+                dirty = any(n["name"].endswith(" *") for n in elements(hwnd))
                 quit_app(proc.pid)
+                deadline = time.monotonic() + 4
+                while dirty and proc.poll() is None and u.IsWindow(hwnd) and time.monotonic() < deadline:
+                    if find(hwnd, "Don't save"):
+                        click_control(hwnd, "Don't save")
+                        break
             proc.wait(timeout=10)
         finally:
             if proc.poll() is None:

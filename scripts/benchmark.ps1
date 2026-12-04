@@ -16,8 +16,7 @@ foreach ($path in 'GpuOverlay','PixelOverlay') {
         id=$id;address=$fixture;label="Benchmark $id";name="Bench-$PID-$id";css='';
         canvas=@{width=1920;height=1080;fps=30;scale=1.0}
     } })
-    @{version=1;sources=$sources;autostart=$true;energy_saving=!$preview;last_running=@(1..$count)} |
-        ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM "$testProfile/sources.json"
+    & "$PSScriptRoot/project-fixture.ps1" $testProfile $sources @(1..$count) @{energy_saving=!$preview}
     $env:URL2SPOUT_PROFILE=$testProfile
     $env:URL2SPOUT_FRAME_MODE=$path
     $env:URL2SPOUT_BENCHMARK='1'

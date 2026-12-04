@@ -9,7 +9,7 @@ $fixture=(Resolve-Path "$repo/tests/fixtures/overlay.html").Path
 $profile=New-Item -ItemType Directory -Path (Join-Path $env:TEMP ('url2spout-measure-'+[guid]::NewGuid().ToString('N')))
 $names=@("Measure-$PID-A","Measure-$PID-B")
 $sources=@(foreach($i in 0,1){@{id=$i+1;address=$fixture;label=$names[$i];name=$names[$i];css='';canvas=@{width=1920;height=1080;scale=1;fps=30}}})
-@{version=1;autostart=$true;energy_saving=$true;sources=$sources;last_running=@(1,2)}|ConvertTo-Json -Depth 6|Set-Content -Encoding utf8NoBOM "$profile/sources.json"
+& "$repo/scripts/project-fixture.ps1" $profile.FullName $sources @(1,2) @{energy_saving=$true}
 Add-Type -Path "$repo/tests/support/AppWindow.cs"
 function Processes($hostId){
     $tree=@(Get-CimInstance Win32_Process -Filter "Name='url2spout.exe' OR Name='msedgewebview2.exe'")

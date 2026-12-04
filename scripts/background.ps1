@@ -9,7 +9,7 @@ New-Item -Type Directory $testProfile | Out-Null
 $fixture=(Resolve-Path "$root/tests/fixtures/overlay.html").Path
 $names=@("Output-$PID-A","Output-$PID-B")
 $sources=@(foreach ($i in 1,2) { @{id=$i;label=$names[$i-1];name=$names[$i-1];address=$fixture;css='';canvas=@{width=1920;height=1080;fps=24;scale=1}} })
-@{version=1;sources=$sources;autostart=$true;last_running=@(1,2);energy_saving=$false;tray=$Tray.IsPresent} | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM "$testProfile/sources.json"
+& "$PSScriptRoot/project-fixture.ps1" $testProfile $sources @(1,2) @{energy_saving=$false}
 Add-Type -Path "$root/tests/support/AppWindow.cs"
 $priorDpi=[AppWindow]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $env:URL2SPOUT_PROFILE=$testProfile
@@ -31,7 +31,7 @@ try{
     # A second app instance with an independent Chromium profile requests the same names.
     $secondProfile=Join-Path $testProfile 'second-instance'
     New-Item -Type Directory -Force $secondProfile | Out-Null
-    Copy-Item "$testProfile/sources.json" "$secondProfile/sources.json"
+    & "$PSScriptRoot/project-fixture.ps1" $secondProfile $sources @(1,2) @{energy_saving=$false}
     $env:URL2SPOUT_PROFILE=$secondProfile
     $other=Start-Process $app -PassThru -WindowStyle Hidden
     $env:URL2SPOUT_PROFILE=$testProfile
@@ -70,18 +70,13 @@ try{
     while(([AppWindow]::GetForegroundWindow() -ne $window -or ![AppWindow]::IsWindowVisible($window)) -and $timer.Elapsed.TotalSeconds -lt 8){Start-Sleep -Milliseconds 80}
     if([AppWindow]::GetForegroundWindow() -ne $window -or ![AppWindow]::IsWindowVisible($window)){throw 'Left-click did not restore and focus the main window'}
     Hide-TestWindow
-    $null=[AppWindow]::PostMessage($trayWindow,6002,[IntPtr]::Zero,[IntPtr]0x204)
-    $timer.Restart()
-    do { $menu=[AppWindow]::FindClass($p.Id,'#32768'); if($menu -eq [IntPtr]::Zero){Start-Sleep -Milliseconds 80} } while($menu -eq [IntPtr]::Zero -and $timer.Elapsed.TotalSeconds -lt 8)
-    if($menu -eq [IntPtr]::Zero){throw 'Right-click did not open the tray menu'}
-    # Select the last command (Quit) in the native popup.
-    [AppWindow]::ClickQuitMenuItem($menu)
+    [AppWindow]::ChooseTrayQuit($p.Id)
     if(!$p.WaitForExit($shutdownMs) -or $p.ExitCode -ne 0){throw 'Normal application quit failed'}
-    $saved=Get-Content -Raw "$testProfile/sources.json" | ConvertFrom-Json
-    if(@($saved.last_running).Count -ne 2){throw 'Clean exit lost active source IDs'}
+    $saved=Get-Content -Raw "$testProfile/workspace-session.json" | ConvertFrom-Json
+    if(@($saved.last_running.PSObject.Properties.Value | ForEach-Object {$_}).Count -ne 2){throw 'Clean exit lost active source IDs'}
     foreach($name in $names){& $receiver $name 'absent'; if($LASTEXITCODE){throw 'Sender remained registered after quit'}}
-    $saved.autostart=$false
-    $saved | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM "$testProfile/sources.json"
+    $saved.preferences.autostart=$false
+    $saved | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM "$testProfile/workspace-session.json"
     $p=Start-Process $app -PassThru -WindowStyle Hidden
     $watch.Restart()
     do{Start-Sleep -Milliseconds 200;$window=[AppWindow]::Find($p.Id)}while($window -eq [IntPtr]::Zero -and !$p.HasExited -and $watch.Elapsed.TotalSeconds -lt 60)

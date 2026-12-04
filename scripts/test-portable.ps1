@@ -14,7 +14,8 @@ $profile=New-Item -Type Directory -Force "$work/profile"
 $exe=Join-Path $delivery.FullName '直播输出.exe'
 $sender="Portable-$PID"
 $fixture=(Resolve-Path "$root/tests/fixtures/overlay.html").Path
-@{version=1;language='zh-CN';sources=@(@{id=1;label='演播室字幕';name=$sender;address=$fixture;css='';canvas=@{width=1920;height=1080;fps=30;scale=1}});autostart=$true;last_running=@(1)} | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM "$profile/sources.json"
+$sources=@(@{id=1;label='演播室字幕';name=$sender;address=$fixture;css='';canvas=@{width=1920;height=1080;fps=30;scale=1}})
+& "$PSScriptRoot/project-fixture.ps1" $profile.FullName $sources @(1) @{language='zh-CN'}
 $localBefore=$env:LOCALAPPDATA
 $profileBefore=$env:URL2SPOUT_PROFILE
 $passed=$false
@@ -72,8 +73,8 @@ try{
                 if(!$app.WaitForExit($shutdownMs)){throw "Native desktop did not exit within $shutdownMs ms"}
                 if($app.ExitCode -ne 0){throw "Native desktop PID $($app.Id) exited with code [$($app.ExitCode)]"}
             }
-            $saved=Get-Content -Raw "$profile/sources.json" | ConvertFrom-Json
-            if($saved.language -ne 'zh-CN' -or $saved.sources[0].label -ne '演播室字幕' -or $saved.sources[0].name -ne $sender){throw 'Source identity or language was lost'}
+            $saved=Get-Content -Raw "$profile/Studio.url2spout" | ConvertFrom-Json
+            if((Get-Content -Raw "$profile/workspace-session.json" | ConvertFrom-Json).preferences.language -ne 'zh-CN' -or $saved.sources[0].label -ne '演播室字幕' -or $saved.sources[0].name -ne $sender){throw 'Source identity or language was lost'}
             if(@(Get-ChildItem -LiteralPath $delivery -Force).Count -ne 1){throw 'Unexpected files beside the launcher'}
             Write-Output "PASS $mode launch, single-file delivery, Chinese profile, Spout transparency and motion"
         }

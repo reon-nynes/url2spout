@@ -46,6 +46,7 @@ try {
     foreach($engine in 'cef','webview2'){
         $dest=if($Verification){"target/$engine-verification"}else{"dist-$engine"}
         New-Item -Type Directory -Force $dest | Out-Null
+        if($Verification){Copy-Item target/native/Release/receiver.exe $dest}
         $payload=@('url2spout.exe','url2spout_ui.dll','Spout-LICENSE.txt','NotoSansSC-LICENSE.txt','Coolicons-LICENSE.txt','LICENSE','README.md')
         Copy-Item "target/$cargoProfile/url2spout_ui.dll" $dest
         Copy-Item "$deps/spout/LICENSE" "$dest/Spout-LICENSE.txt"

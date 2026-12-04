@@ -1,7 +1,15 @@
 import ctypes as C
 from ctypes import wintypes as W
-import json, os, subprocess, sys, tempfile, time
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
 from pathlib import Path
+from project_fixture import write_project
+from desktop_controls import click_control, client_point, control, elements
 from desktop_probe import capture, mouse, quit_app, u, wait, window_for
 
 repo = Path(__file__).resolve().parents[1]
@@ -53,25 +61,41 @@ def rgb_at(image, x, y):
     return data[i : i + 3][::-1]
 
 
-def sample(tag):
-    global latest_frame
-    latest_frame = capture(hwnd)
-    return tuple(
-        rgb_at(latest_frame, x, y) for x, y in [(555, 423), (20, 146), (20, 204)]
-    )
-
-
 def snapshot(tag, who, color):
-    time.sleep(0.7)
-    rgb, a, b = sample(tag)
-    print(tag, tuple(rgb), tuple(a), tuple(b), flush=True)
+    global latest_frame
+    time.sleep(0.55)
+    latest_frame = capture(hwnd)
+    rgb = rgb_at(latest_frame, 555, 423)
     assert rgb == bytes.fromhex(color), (tag, rgb.hex())
-    assert (a[1] > b[1]) == (who == 0), (a, b)
-    return json.loads(settings.read_text())["sources"]
+    nodes = elements(hwnd)
+    assert any(
+        n["name"] == sources[who]["label"] and n["type"] == "ControlType.Text"
+        for n in nodes
+    ), tag
+    dims = next(
+        re.match(r"(\d+) × (\d+) +·", n["name"])
+        for n in nodes
+        if re.match(r"\d+ × \d+ +·", n["name"])
+    )
+    print(tag, rgb.hex(), dims.groups(), flush=True)
+    return tuple(map(int, dims.groups()))
+
+
+def edit_below(label):
+    n = control(hwnd, label)
+    x, y = client_point(hwnd, n)
+    click(x / scale, y / scale + 24)
 
 
 profile = Path(tempfile.mkdtemp(prefix="url2spout-history-"))
-exe = (repo / f"dist-{sys.argv[1]}/url2spout.exe").resolve()
+exe = (
+    Path(
+        os.getenv(
+            "URL2SPOUT_TEST_APP",
+            repo / f"target/{sys.argv[1]}-verification/url2spout.exe",
+        )
+    )
+).resolve()
 for name, color in [("a", "cc2211"), ("new", "ffffff"), ("b", "11cc22")]:
     (profile / (name + ".html")).write_text(
         "<style>main{position:fixed;inset:0;background:#"
@@ -89,10 +113,8 @@ sources = [
     )
     for i, (label, a) in enumerate([("Alpha", "a"), ("Beta", "b")])
 ]
-settings = profile / "sources.json"
-settings.write_text(
-    json.dumps(dict(sources=sources, autostart=True, last_running=[1, 2]))
-)
+settings = write_project(profile, sources, [1, 2])
+initial = settings.read_bytes()
 
 
 def launch():
@@ -112,18 +134,18 @@ u.GetCursorPos(C.byref(cursor))
 proc, hwnd, scale = launch()
 try:
     snapshot("initial", 0, "cc2211")
-    click(1000, 215)
+    edit_below("URL or local file")
     chord(65)
     new = str(profile / "new.html")
     type_text(new)
-    click(965, 520)
-    click(965, 552)
+    click_control(hwnd, "Custom CSS")
+    edit_below("Custom CSS")
     css = "main{background:#1122cc!important}"
     type_text(css)
-    click(1000, 680)
-    a, b = snapshot("apply", 0, "1122cc")
-    assert (a["css"], a["address"]) == (css, new)
-    click(65, 222)
+    click_control(hwnd, "Apply changes")
+    snapshot("apply", 0, "1122cc")
+    assert settings.read_bytes() == initial
+    click_control(hwnd, "Beta", "Button")
     snapshot("beta-before", 1, "11cc22")
     # Find right and bottom edges from the solid green preview interior.
     green = bytes.fromhex("11cc22")
@@ -136,10 +158,9 @@ try:
         (0x202, x - 37, y + 22),
     ]:
         mouse(hwnd, msg, round(xx * scale), round(yy * scale))
-    _, b = snapshot("beta-resize", 1, "11cc22")
-    newsize = b["canvas"]
-    assert newsize != sources[1]["canvas"]
-    click(65, 155)
+    newsize = snapshot("beta-resize", 1, "11cc22")
+    assert newsize != (1920, 1080)
+    click_control(hwnd, "Alpha", "Button")
     snapshot("alpha-selected", 0, "1122cc")
     for tag, k, shift, who, color, edited, resized in [
         ("undo-beta", 90, False, 1, "11cc22", True, False),
@@ -148,26 +169,30 @@ try:
         ("redo-beta", 90, True, 1, "11cc22", True, True),
     ]:
         chord(k, shift)
-        a, b = snapshot(tag, who, color)
-        assert (a["address"], a["css"]) == (
-            (new, css) if edited else (sources[0]["address"], "")
-        )
-        assert b["canvas"] == (newsize if resized else sources[1]["canvas"])
+        dims = snapshot(tag, who, color)
+        assert dims == (newsize if who == 1 and resized else (1920, 1080))
+        assert settings.read_bytes() == initial
+    click_control(hwnd, "Save project")
+    saved = json.loads(settings.read_bytes())["sources"]
+    assert saved[0]["css"] == css and (profile / saved[0]["address"]).resolve() == Path(
+        new
+    )
+    assert tuple(saved[1]["canvas"][k] for k in ("width", "height")) == newsize
     quit_app(proc.pid)
     proc.wait(timeout=25)
     proc, hwnd, scale = launch()
-    a, b = snapshot("restart", 0, "1122cc")
-    assert b["canvas"] == newsize
+    snapshot("restart", 0, "1122cc")
     chord(90)
-    assert snapshot("restart-undo", 0, "1122cc") == [a, b]
+    snapshot("restart-undo", 0, "1122cc")
     chord(89)
-    assert snapshot("restart-redo", 0, "1122cc") == [a, b]
+    snapshot("restart-redo", 0, "1122cc")
+    assert json.loads(settings.read_bytes())["sources"] == saved
     print(
         "PASS history navigation, persisted values and previews;", newsize, flush=True
     )
 finally:
     if proc.poll() is None:
-        quit_app(proc.pid)
+        proc.terminate()
         proc.wait(timeout=25)
     u.SetCursorPos(cursor.x, cursor.y)
 

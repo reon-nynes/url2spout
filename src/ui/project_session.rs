@@ -457,29 +457,24 @@ impl App {
         self.open_selection(path, false, ctx);
     }
     pub(super) fn project_tools(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let l = self.config.language;
-        ui.add_enabled_ui(self.session.pending.is_none(), |ui| {
-            if ui.button(l.t("New", "新建")).clicked() {
-                self.request_action(PendingAction::New, ctx);
-            }
-            if ui.button(l.t("Open", "打开")).clicked() {
-                self.choose_open(ctx);
-            }
-            if self.session.active {
-                for (label, save_as) in [
-                    (l.t("Save", "保存"), false),
-                    (l.t("Save as", "另存为"), true),
-                ] {
-                    if ui.button(label).clicked() {
-                        if let Some(path) = self.save_destination(save_as) {
-                            if let Err(e) = self.save_to(&path) {
-                                self.notice = e;
-                            }
-                        }
+        use super::chrome::{project_toolbar, ProjectCommand::*};
+        let command = ui
+            .add_enabled_ui(self.session.pending.is_none(), |ui| {
+                project_toolbar(ui, &self.chrome, self.config.language, self.session.active)
+            })
+            .inner;
+        match command {
+            Some(New) => self.request_action(PendingAction::New, ctx),
+            Some(Open) => self.choose_open(ctx),
+            Some(Save | SaveAs) => {
+                if let Some(path) = self.save_destination(matches!(command, Some(SaveAs))) {
+                    if let Err(e) = self.save_to(&path) {
+                        self.notice = e;
                     }
                 }
             }
-        });
+            None => {}
+        }
     }
     pub(super) fn home(&mut self, ctx: &egui::Context) {
         let l = self.config.language;
@@ -516,11 +511,11 @@ impl App {
         let mut choice = None;
         egui::Window::new(l.t("Project", "工程"))
             .id("project-prompt".into())
-            .open(&mut open)
-            .collapsible(false)
+            .title_bar(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0., 0.])
             .show(ctx, |ui| {
+                open = !super::chrome::window_heading(ui, &self.chrome, l, l.t("Project", "工程"));
                 match prompt {
                     Prompt::Missing => {
                         ui.label(l.t(

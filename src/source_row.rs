@@ -15,25 +15,26 @@ pub struct RowIcons {
     trash: TextureHandle,
 }
 
+pub(crate) fn load_icon(ctx: &egui::Context, name: &str, bytes: &[u8]) -> TextureHandle {
+    let icon = eframe::icon_data::from_png_bytes(bytes).expect("bundled Coolicons PNG");
+    let image = egui::ColorImage::from_rgba_unmultiplied(
+        [icon.width as usize, icon.height as usize],
+        &icon.rgba,
+    );
+    ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
+}
+
 impl RowIcons {
     pub fn new(ctx: &egui::Context) -> Self {
-        fn load(ctx: &egui::Context, name: &str, bytes: &[u8]) -> TextureHandle {
-            let icon = eframe::icon_data::from_png_bytes(bytes).expect("bundled Coolicons PNG");
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                [icon.width as usize, icon.height as usize],
-                &icon.rgba,
-            );
-            ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
-        }
         Self {
-            play: load(ctx, "play", include_bytes!("../assets/coolicons/play.png")),
-            pause: load(
+            play: load_icon(ctx, "play", include_bytes!("../assets/coolicons/play.png")),
+            pause: load_icon(
                 ctx,
                 "pause",
                 include_bytes!("../assets/coolicons/pause.png"),
             ),
-            stop: load(ctx, "stop", include_bytes!("../assets/coolicons/stop.png")),
-            trash: load(
+            stop: load_icon(ctx, "stop", include_bytes!("../assets/coolicons/stop.png")),
+            trash: load_icon(
                 ctx,
                 "trash-full",
                 include_bytes!("../assets/coolicons/trash-full.png"),

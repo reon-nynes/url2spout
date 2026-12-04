@@ -5,6 +5,7 @@ use crate::{
 };
 use project_session::*;
 use std::path::Path;
+mod chrome;
 mod lifecycle;
 use crate::native::PreviewPlacement;
 use crate::{
@@ -122,6 +123,7 @@ struct App {
     properties: bool,
     delete_target: Option<u64>,
     row_icons: RowIcons,
+    chrome: chrome::Icons,
     notice: String,
     tray: Option<Tray>,
     hidden: bool,
@@ -193,6 +195,7 @@ impl App {
             properties: false,
             delete_target: None,
             row_icons: RowIcons::new(ctx),
+            chrome: chrome::Icons::new(ctx),
             notice,
             tray: None,
             hidden: false,
@@ -568,14 +571,13 @@ impl App {
                 let mut open = true;
                 egui::Window::new(self.config.language.t("Properties", "属性"))
                     .id("compact-properties".into())
-                    .open(&mut open)
-                    .collapsible(false)
+                    .title_bar(false)
                     .resizable(false)
                     .anchor(egui::Align2::RIGHT_TOP, [-10., 59.])
                     .default_width(275.)
                     .show(ctx, |ui| {
                         ui.set_height((ctx.screen_rect().height() - 158.).max(190.));
-                        self.property_fields(ui, false);
+                        open = !self.property_fields(ui, true);
                     });
                 self.properties = open;
             }
@@ -585,18 +587,22 @@ impl App {
                 .default_width(278.)
                 .width_range(248.0..=375.)
                 .show(ctx, |ui| {
-                    self.property_fields(ui, true);
+                    self.property_fields(ui, false);
                 });
         }
     }
-    fn property_fields(&mut self, ui: &mut egui::Ui, show_heading: bool) {
+    fn property_fields(&mut self, ui: &mut egui::Ui, compact: bool) -> bool {
         let l = self.config.language;
-        let Some(id) = self.selected else { return };
+        let Some(id) = self.selected else {
+            return false;
+        };
+        let mut closed = false;
         ui.horizontal(|ui| {
-            if show_heading {
-                ui.strong(l.t("Properties", "属性"));
-            }
+            ui.strong(l.t("Properties", "属性"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if compact {
+                    closed = chrome::close_button(ui, &self.chrome, l).clicked();
+                }
                 ui.menu_button(l.t("Actions", "操作"), |ui| {
                     if ui.button(l.t("Duplicate", "复制来源")).clicked() {
                         if let Some(copy) = self.session.doc.duplicate(id) {
@@ -635,7 +641,7 @@ impl App {
             }
         });
         let Some(draft) = self.selected.and_then(|id| self.drafts.get_mut(&id)) else {
-            return;
+            return closed;
         };
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -680,6 +686,7 @@ impl App {
                         }
                     });
             });
+        closed
     }
     fn monitor(&mut self, ctx: &egui::Context) {
         let l = self.config.language;
@@ -941,10 +948,13 @@ impl App {
             let mut open = true;
             egui::Window::new(l.t("Add source", "添加来源"))
                 .id("add-source".into())
-                .open(&mut open)
-                .collapsible(false)
+                .title_bar(false)
                 .resizable(false)
                 .show(ctx, |ui| {
+                    if chrome::window_heading(ui, &self.chrome, l, l.t("Add source", "添加来源"))
+                    {
+                        open = false;
+                    }
                     field(
                         ui,
                         l.t("Web address or local HTML", "网址或本地 HTML 文件"),
@@ -985,9 +995,17 @@ impl App {
         if let Some(id) = self.delete_target {
             egui::Window::new(l.t("Delete this source?", "删除此来源？"))
                 .id("delete-source".into())
-                .collapsible(false)
+                .title_bar(false)
                 .resizable(false)
                 .show(ctx, |ui| {
+                    if chrome::window_heading(
+                        ui,
+                        &self.chrome,
+                        l,
+                        l.t("Delete this source?", "删除此来源？"),
+                    ) {
+                        self.delete_target = None;
+                    }
                     if let Some(source) = self.session.doc.sources.iter().find(|s| s.id == id) {
                         ui.strong(&source.label);
                     }
@@ -1013,9 +1031,11 @@ impl App {
             egui::Window::new(l.t("Settings", "设置"))
                 .id("global-settings".into())
                 .vscroll(true)
-                .open(&mut open)
-                .collapsible(false)
+                .title_bar(false)
                 .show(ctx, |ui| {
+                    if chrome::window_heading(ui, &self.chrome, l, l.t("Settings", "设置")) {
+                        open = false;
+                    }
                     ui.horizontal(|ui| {
                         ui.label(l.t("Language", "语言"));
                         ui.selectable_value(
@@ -1345,6 +1365,7 @@ mod history_tests {
             properties: false,
             delete_target: None,
             row_icons: RowIcons::new(&ctx),
+            chrome: chrome::Icons::new(&ctx),
             notice: String::new(),
             tray: None,
             hidden: false,
