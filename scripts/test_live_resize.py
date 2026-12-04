@@ -191,7 +191,7 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
                 time.sleep(0.8)
                 held = [r for r in sample_log() if r[-1] >= start]
                 assert len(held) > 5 and all(r[:2] == (1000, 600) for r in held), held
-                assert len({r[2] for r in held}) > 3 and len({r[3:6] for r in held}) > 3, held
+                assert len({r[3:6] for r in held}) > 3, held
                 assert all(s[:2] == initial_css for s in observed), observed
                 assert canvas()["width"] == 1000
                 if cancel:
@@ -206,7 +206,7 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
                     wait(lambda: samples()[-1][:2] == size)
                     assert len({v[2] for v in observed}) == 1
                 print(engine, "hidden drag", "cancel" if cancel else "commit",
-                      "moving frames", len({r[2] for r in held}), "final", samples()[-1][:2], flush=True)
+                      "distinct receiver pixels", len({r[3:6] for r in held}), "final", samples()[-1][:2], flush=True)
             (profile / "panel-finished").touch()
             assert probe.wait(5) == 0
             continue

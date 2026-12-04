@@ -1,6 +1,6 @@
 # Live browser resize on Windows
 
-The active page retains its JavaScript session and reflows during a corner drag. Spout holds the last published texture until the gesture commits. Escape restores the committed layout. Undo operates once per completed resize.
+With local preview visible, the active page retains its JavaScript session and reflows during a corner drag. Spout holds the last published texture until the gesture commits. Escape restores the committed layout. Undo operates once per completed resize. With local preview hidden, the sender continues publishing at the committed size throughout the drag.
 
 ## Test conditions
 
@@ -62,16 +62,18 @@ CPU varied in both directions. For example, one visible GPU source on WebView2 u
 
 ## Receiver, history and distribution checks
 
-- The locked Rust suite passed 28 library, five configuration and two page tests. The Python timing and Windows process-tree checks also passed.
+- The locked Rust suite passed 29 library, five configuration and two page tests. The Python timing and Windows process-tree checks also passed.
 - The external SpoutDX receiver sampled the committed width, height, frame ID and a pixel during held drags. No intermediate dimensions reached it. After release, output used the saved size under the existing sender name. During a paused resize the receiver kept the old frame until resume. Desktop checks exercised alpha cutouts, corner handles, clipping, modal overlap, selection, minimizing, Escape and loss of focus.
 - On both staged editions a real keyboard sequence edited source A, resized B, then selected A. The first Ctrl+Z selected B and restored its old dimensions. The next Ctrl+Z selected A and restored its URL and CSS. Redo restored both edits in order. Restart kept the saved values and cleared history.
 - Independent GPU and pixel receiver tests checked alpha and motion. Background and close-to-tray tests exercised two senders, minimize/restore, reconnection, name collisions, autostart and clean exit. Both packed EXEs passed cold launch, warm launch and repair of a missing UI DLL with a Chinese test profile in an isolated Local AppData directory.
 
 The physical UI suite also had setup-only misses. In a CEF static-page run the preview did not return after switching from a stopped source. Metrics still showed it detached and no resize gesture had started. A separate attempt timed out during initial window fitting while the receiver already had the 1000 × 600 static picture. Neither attempt measured drag latency. One extra OBS-backed run stopped before its first drag because another HWND covered a planned click. The final harness waits for initial visible pixels, checks the sidebar selection and refuses to click through another window. The original causes of the setup timeouts were not established.
 
-The two release ZIPs contained byte-identical copies of their staged hosts, Rust UI DLL and bilingual README. The CEF host DLL also matched, and each single-file EXE contained the corresponding ZIP byte for byte. [Package SHA-256 values](live-preview-2026-12-04/packages.csv) identify the ZIPs and single-file EXEs used here.
+The two release ZIPs contained byte-identical copies of their staged hosts, Rust UI DLL and bilingual README. The CEF host DLL also matched, and each single-file EXE contained the corresponding ZIP byte for byte. [Package SHA-256 values](live-preview-2026-12-04/packages.csv) identify the final ZIPs and single-file EXEs. The visible-preview timing and steady-state measurements above were taken before the hidden-preview fix in `595aa2f`. The fix changes hidden drags only. Those measurements were not repeated on the repacked apps.
 
-OBS core 33.0.3 with Off World Live Spout2 plugin 1.15.0 was also exercised in an isolated harness. One pinned receiver source stayed configured throughout 1000 × 600 → 900 × 649 → 1000 × 600 → 900 × 649 → 1000 × 600 on each GPU edition. The check observed the plugin's dimensions across repeated drags and restorations with no reselection. It did not open the OBS GUI or touch the user's profile. The separate SpoutDX receiver sampled dimensions and pixels throughout each hold.
+In separate checks on both final ZIP extracts, the animated sender remained at 1000 × 600 through each hidden drag. WebView2 showed 18 distinct sampled pixel colors before Escape and 17 before release. CEF showed 18 in each hold. Escape preserved the original dimensions. Release changed the receiver to 900 × 649 and preserved the browser session. The fake runtime also verified one normal native resize, save and undo entry on release, zero on cancellation, and preservation of manual Pause.
+
+OBS core 33.0.3 with Off World Live Spout2 plugin 1.15.0 was exercised again against each final staged release in an isolated harness. One pinned receiver source stayed configured throughout 1000 × 600 → 900 × 649 → 1000 × 600 → 900 × 649 → 1000 × 600 on each GPU edition. The check observed the plugin's dimensions across repeated drags and restorations with no reselection. It did not open the OBS GUI or touch the user's profile. The separate SpoutDX receiver sampled dimensions and pixels throughout each hold.
 
 ## Reproduce
 
