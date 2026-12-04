@@ -30,7 +30,8 @@ impl App {
             }
             Playback::Playing | Playback::Paused => {
                 if old == Playback::Stopped {
-                    self.runtime.start(source, self.config.transparent)?;
+                    self.runtime.start(source, self.session.doc.transparent)?;
+                    self.session.missing.remove(&source.key);
                 }
                 if self.playback(id) != state {
                     self.runtime.set_paused(id, state == Playback::Paused);
@@ -44,14 +45,21 @@ impl App {
         Ok(())
     }
 
-    fn save_lifecycle(&mut self) {
-        self.config.last_running = self.runtime.active.keys().copied().collect();
-        self.save();
+    fn remember_lifecycle(&mut self) {
+        self.remember_running();
+        self.schedule_workspace();
     }
 
     pub(super) fn change_playback(&mut self, id: u64, after: Playback) {
         let before = self.playback(id);
-        let Some(source) = self.config.sources.iter().find(|s| s.id == id).cloned() else {
+        let Some(source) = self
+            .session
+            .doc
+            .sources
+            .iter()
+            .find(|s| s.id == id)
+            .cloned()
+        else {
             return;
         };
         if before == after {
@@ -66,7 +74,7 @@ impl App {
             label: source.label,
             changes: vec![PlaybackChange { id, before, after }],
         });
-        self.save_lifecycle();
+        self.remember_lifecycle();
     }
 
     pub(super) fn toggle_all_paused(&mut self) {
@@ -91,7 +99,8 @@ impl App {
             .filter(|id| changes.iter().any(|c| c.id == *id))
             .unwrap_or(first.id);
         let label = self
-            .config
+            .session
+            .doc
             .sources
             .iter()
             .find(|s| s.id == focus)
@@ -104,13 +113,13 @@ impl App {
             label,
             changes,
         });
-        self.save_lifecycle();
+        self.remember_lifecycle();
     }
 
     fn snapshot_source(&self, id: u64) -> Option<SavedSource> {
-        let index = self.config.sources.iter().position(|s| s.id == id)?;
+        let index = self.session.doc.sources.iter().position(|s| s.id == id)?;
         Some(SavedSource {
-            source: self.config.sources[index].clone(),
+            source: self.session.doc.sources[index].clone(),
             index,
             playback: self.playback(id),
             draft: self.drafts.get(&id).cloned(),
@@ -122,22 +131,23 @@ impl App {
         let source = self.snapshot_source(id).expect("just inserted source");
         self.history.push(Entry::Added(source));
         self.select(Some(id));
-        self.save_lifecycle();
+        self.remember_lifecycle();
     }
 
     fn remove_source(&mut self, saved: &SavedSource, preferred: Option<u64>) -> Result<(), String> {
         let id = saved.source.id;
         let index = self
-            .config
+            .session
+            .doc
             .sources
             .iter()
             .position(|s| s.id == id)
             .ok_or("The source no longer exists.")?;
         self.set_playback(&saved.source, Playback::Stopped)?;
-        self.config.sources.remove(index);
+        self.session.doc.sources.remove(index);
         self.drafts.remove(&id);
         if self.selected == Some(id) {
-            let remaining = &self.config.sources;
+            let remaining = &self.session.doc.sources;
             let next = preferred
                 .filter(|target| remaining.iter().any(|s| s.id == *target))
                 .or_else(|| {
@@ -160,7 +170,7 @@ impl App {
             return;
         }
         self.history.push(Entry::Deleted(saved));
-        self.save_lifecycle();
+        self.remember_lifecycle();
     }
 
     pub(super) fn replay_lifecycle(&mut self, entry: &Entry, dir: Direction) -> Result<(), String> {
@@ -169,14 +179,14 @@ impl App {
             Entry::Added(saved) | Entry::Deleted(saved) => {
                 let id = saved.source.id;
                 if matches!(entry, Entry::Deleted(_)) == undo {
-                    if self.config.sources.iter().any(|s| s.id == id) {
+                    if self.session.doc.sources.iter().any(|s| s.id == id) {
                         return Err("Source ID already in use.".into());
                     }
                     // Starting a previously live source can fail. Keep the list and history
                     // unchanged until the browser has accepted the request.
                     self.set_playback(&saved.source, saved.playback)?;
-                    let index = saved.index.min(self.config.sources.len());
-                    self.config.sources.insert(index, saved.source.clone());
+                    let index = saved.index.min(self.session.doc.sources.len());
+                    self.session.doc.sources.insert(index, saved.source.clone());
                     if let Some(draft) = &saved.draft {
                         self.drafts.insert(id, draft.clone());
                     }
@@ -196,7 +206,8 @@ impl App {
                     .iter()
                     .map(|c| {
                         let source = self
-                            .config
+                            .session
+                            .doc
                             .sources
                             .iter()
                             .find(|s| s.id == c.id)
@@ -212,7 +223,7 @@ impl App {
             }
             Entry::Edit { .. } => unreachable!(),
         }
-        self.save_lifecycle();
+        self.remember_lifecycle();
         Ok(())
     }
 }

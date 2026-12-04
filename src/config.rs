@@ -75,31 +75,14 @@ impl Config {
     pub fn save(&self, file: &Path) -> Result<(), String> {
         write_json_atomic(file, self)
     }
-    fn insert(&mut self, mut source: Source) -> u64 {
-        source.id = self.sources.iter().map(|s| s.id).max().unwrap_or(0) + 1;
-        let base = source.name.clone();
-        for suffix in 2.. {
-            if self
-                .sources
-                .iter()
-                .all(|s| !s.name.eq_ignore_ascii_case(&source.name))
-            {
-                break;
-            }
-            source.name = format!("{} {suffix}", base.chars().take(180).collect::<String>());
-        }
-        let id = source.id;
-        self.sources.push(source);
-        id
-    }
     pub fn add(&mut self, address: &str, canvas: Canvas) -> u64 {
         let source = self.source_candidate(address, canvas);
-        self.insert(source)
+        insert_source(&mut self.sources, source)
     }
     pub fn duplicate(&mut self, id: u64) -> Option<u64> {
         let mut source = self.sources.iter().find(|s| s.id == id)?.clone();
         source.key = uuid::Uuid::new_v4().to_string();
-        Some(self.insert(source))
+        Some(insert_source(&mut self.sources, source))
     }
 
     pub(crate) fn source_candidate(&self, address: &str, canvas: Canvas) -> Source {
@@ -125,4 +108,21 @@ pub(crate) fn write_json_atomic(file: &Path, value: &impl Serialize) -> Result<(
         .map_err(|e| e.to_string())?;
     temp.persist(file).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+pub(crate) fn insert_source(sources: &mut Vec<Source>, mut source: Source) -> u64 {
+    source.id = sources.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+    let base = source.name.clone();
+    for suffix in 2.. {
+        if sources
+            .iter()
+            .all(|s| !s.name.eq_ignore_ascii_case(&source.name))
+        {
+            break;
+        }
+        source.name = format!("{} {suffix}", base.chars().take(180).collect::<String>());
+    }
+    let id = source.id;
+    sources.push(source);
+    id
 }

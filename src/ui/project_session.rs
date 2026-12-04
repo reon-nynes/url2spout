@@ -1,0 +1,721 @@
+use super::*;
+use crate::project::rebase_source;
+
+pub(super) enum PendingAction {
+    New,
+    Open(PreparedProject, PathBuf),
+    Import(PreparedProject),
+    Quit,
+}
+
+impl PendingAction {
+    fn candidate(&self) -> Option<&PreparedProject> {
+        match self {
+            Self::Open(p, _) | Self::Import(p) => Some(p),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Prompt {
+    Missing,
+    Draft,
+    Unsaved,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Choice {
+    Continue,
+    Return,
+    Save,
+    Discard,
+    Cancel,
+}
+
+enum Next {
+    Wait,
+    Execute,
+    SaveFirst,
+    EditDraft,
+}
+
+pub(super) struct ProjectSession {
+    pub(super) path: Option<PathBuf>,
+    pub(super) doc: ProjectDoc,
+    saved: ProjectDoc,
+    pub(super) key: WorkspaceKey,
+    pub(super) active: bool,
+    pub(super) missing: BTreeMap<String, PathBuf>,
+    pub(super) pending: Option<PendingAction>,
+    pub(super) prompt: Option<Prompt>,
+}
+
+impl ProjectSession {
+    pub(super) fn active(doc: ProjectDoc, path: Option<PathBuf>) -> Self {
+        let key = path
+            .as_deref()
+            .and_then(|p| WorkspaceKey::for_path(p).ok())
+            .unwrap_or_else(WorkspaceKey::temporary);
+        Self {
+            path,
+            saved: doc.clone(),
+            doc,
+            key,
+            active: true,
+            missing: BTreeMap::new(),
+            pending: None,
+            prompt: None,
+        }
+    }
+    pub(super) fn home() -> Self {
+        let mut s = Self::active(
+            ProjectDoc::new_in(Config::path().parent().unwrap()).expect("absolute profile path"),
+            None,
+        );
+        s.active = false;
+        s
+    }
+    fn request_action(&mut self, action: PendingAction, has_draft: bool) -> Next {
+        if self.pending.is_some() {
+            return Next::Wait;
+        }
+        let missing = action
+            .candidate()
+            .is_some_and(|p| !p.missing_assets.is_empty());
+        self.pending = Some(action);
+        if missing {
+            self.prompt = Some(Prompt::Missing);
+            Next::Wait
+        } else {
+            self.confirm_drafts(has_draft)
+        }
+    }
+
+    fn confirm_drafts(&mut self, has_draft: bool) -> Next {
+        if has_draft {
+            self.prompt = Some(Prompt::Draft);
+            Next::Wait
+        } else {
+            self.confirm_applied()
+        }
+    }
+
+    fn confirm_applied(&mut self) -> Next {
+        if self.is_dirty() {
+            self.prompt = Some(Prompt::Unsaved);
+            Next::Wait
+        } else {
+            Next::Execute
+        }
+    }
+
+    fn cancel_action(&mut self) {
+        self.pending = None;
+        self.prompt = None;
+    }
+
+    fn resolve_prompt(&mut self, choice: Choice, has_draft: bool) -> Next {
+        match (self.prompt, choice) {
+            (_, Choice::Cancel) => {
+                self.cancel_action();
+                Next::Wait
+            }
+            (Some(Prompt::Draft), Choice::Return) => {
+                self.cancel_action();
+                Next::EditDraft
+            }
+            (Some(Prompt::Missing), Choice::Continue) => self.confirm_drafts(has_draft),
+            (Some(Prompt::Draft), Choice::Discard) => self.confirm_applied(),
+            (Some(Prompt::Unsaved), Choice::Discard) => Next::Execute,
+            (Some(Prompt::Unsaved), Choice::Save) => Next::SaveFirst,
+            _ => Next::Wait,
+        }
+    }
+
+    pub(super) fn is_dirty(&self) -> bool {
+        self.active && !self.doc.same_content_as(&self.saved)
+    }
+}
+
+impl App {
+    fn dirty_draft(&self) -> Option<u64> {
+        self.session
+            .doc
+            .sources
+            .iter()
+            .find(|s| self.drafts.get(&s.id).is_some_and(|d| d != *s))
+            .map(|s| s.id)
+    }
+
+    pub(super) fn open_selection(
+        &mut self,
+        path: Option<PathBuf>,
+        legacy: bool,
+        ctx: &egui::Context,
+    ) {
+        let Some(path) = path else { return };
+        let candidate = if legacy {
+            ProjectStore::import_legacy(&path)
+        } else {
+            ProjectStore::read(&path)
+        };
+        match candidate {
+            Ok(p) => self.request_action(
+                if legacy {
+                    PendingAction::Import(p)
+                } else {
+                    PendingAction::Open(p, path)
+                },
+                ctx,
+            ),
+            Err(e) => self.notice = format!("{} — {e}", path.display()),
+        }
+    }
+    pub(super) fn request_tray_quit(&mut self, ctx: &egui::Context) {
+        self.hidden = false;
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+        self.request_action(PendingAction::Quit, ctx);
+    }
+    pub(super) fn request_action(&mut self, action: PendingAction, ctx: &egui::Context) {
+        if !self.quitting {
+            let next = self
+                .session
+                .request_action(action, self.dirty_draft().is_some());
+            self.advance_project_action(next, ctx);
+        }
+    }
+    fn resolve_prompt(&mut self, choice: Choice, ctx: &egui::Context) {
+        let next = self
+            .session
+            .resolve_prompt(choice, self.dirty_draft().is_some());
+        self.advance_project_action(next, ctx);
+    }
+    fn advance_project_action(&mut self, next: Next, ctx: &egui::Context) {
+        match next {
+            Next::Wait => {}
+            Next::Execute => self.complete_action(ctx),
+            Next::SaveFirst => {
+                let path = self.save_destination(false);
+                self.finish_prompt_save(path, ctx);
+            }
+            Next::EditDraft => {
+                if let Some(id) = self.dirty_draft() {
+                    self.select(Some(id));
+                    self.properties = true;
+                }
+            }
+        }
+    }
+    fn finish_prompt_save(&mut self, path: Option<PathBuf>, ctx: &egui::Context) {
+        let Some(path) = path else {
+            self.session.cancel_action();
+            return;
+        };
+        match self.save_to(&path) {
+            Ok(()) => {
+                // Saving may overwrite the very file that was prepared before prompting.
+                if let Some(PendingAction::Open(candidate, target)) = &mut self.session.pending {
+                    if WorkspaceKey::for_path(target).as_ref() == Ok(&self.session.key) {
+                        match ProjectStore::read(target) {
+                            Ok(updated) => *candidate = updated,
+                            Err(error) => {
+                                self.notice = error;
+                                self.session.cancel_action();
+                                return;
+                            }
+                        }
+                    }
+                }
+                self.complete_action(ctx);
+            }
+            Err(e) => {
+                self.session.cancel_action();
+                self.notice = e;
+            }
+        }
+    }
+    fn complete_action(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.session.pending.take() else {
+            return;
+        };
+        self.session.prompt = None;
+        if matches!(action, PendingAction::Quit) {
+            self.remember_running();
+            self.flush_workspace();
+            self.quitting = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        let missing = action
+            .candidate()
+            .map(|p| {
+                p.missing_assets
+                    .iter()
+                    .map(|m| (m.source_key.clone(), m.path.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let next = match action {
+            PendingAction::New => {
+                ProjectDoc::new_unnamed().map(|d| ProjectSession::active(d, None))
+            }
+            PendingAction::Open(p, path) => Ok(ProjectSession::active(p.doc, Some(path))),
+            PendingAction::Import(p) => ProjectDoc::new_in(p.doc.base_dir()).map(|empty| {
+                let mut session = ProjectSession::active(empty, None);
+                session.doc = p.doc;
+                session
+            }),
+            PendingAction::Quit => unreachable!(),
+        };
+        let next = match next {
+            Ok(next) => next,
+            Err(e) => {
+                self.notice = e;
+                return;
+            }
+        };
+        self.remember_running();
+        self.flush_workspace();
+        self.cancel_resize();
+        if let Some((id, _)) = self.placed.take() {
+            (self.runtime.api.detach_preview)(id);
+        }
+        for id in self.runtime.active.keys().copied().collect::<Vec<_>>() {
+            self.runtime.stop(id);
+        }
+        self.session = next;
+        self.session.missing = missing;
+        self.history = History::default();
+        self.drafts.clear();
+        self.adding = false;
+        self.settings = false;
+        self.properties = false;
+        self.new_address.clear();
+        self.select(self.session.doc.sources.first().map(|s| s.id));
+        if let Some(w) = &mut self.workspace {
+            if let Some(path) = &self.session.path {
+                if let Err(e) = w.set_last_project(path) {
+                    self.notice = e;
+                }
+            }
+            if self.config.autostart {
+                for s in &self.session.doc.sources {
+                    if w.last_running(&self.session.key).contains(&s.key) {
+                        if let Err(e) = self.runtime.start(s, self.session.doc.transparent) {
+                            self.notice = format!("{} — {e}", s.label);
+                        }
+                    }
+                }
+            }
+        }
+        self.flush_workspace();
+    }
+    fn save_to(&mut self, path: &Path) -> Result<(), String> {
+        let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+        let key = WorkspaceKey::for_path(&path)?;
+        if key == WorkspaceKey::for_path(&self.file)? {
+            return Err(self
+                .config
+                .language
+                .t(
+                    "Choose a different file to preserve the legacy configuration.",
+                    "请选择其他文件以保留旧配置。",
+                )
+                .into());
+        }
+        let to = path.parent().ok_or("Missing project directory")?;
+        let from = self.session.doc.base_dir();
+        let doc = self.session.doc.rebased_to(to)?;
+        ProjectStore::write(&self.session.doc, from, &path)?;
+        // Invalid unfinished addresses have no resolved target. Preserve their exact text.
+        let rebase = |s: &mut Source| {
+            if rebase_source(s, from, to).is_err() {
+                s.base_dir = Some(to.to_owned());
+            }
+        };
+        for draft in self.drafts.values_mut() {
+            rebase(draft);
+        }
+        self.history.visit_sources(rebase);
+        self.remember_running();
+        if let Some(w) = &mut self.workspace {
+            w.copy_workspace(&self.session.key, &key);
+            if let Err(e) = w.set_last_project(&path) {
+                self.notice = e;
+            }
+        }
+        self.session.key = key;
+        self.session.path = Some(path);
+        self.session.saved = doc.clone();
+        self.session.doc = doc;
+        self.flush_workspace();
+        Ok(())
+    }
+    pub(super) fn remember_running(&mut self) {
+        if let Some(w) = &mut self.workspace {
+            let keys = self
+                .session
+                .doc
+                .sources
+                .iter()
+                .filter(|s| self.runtime.active.contains_key(&s.id))
+                .map(|s| s.key.clone())
+                .collect();
+            w.set_last_running(&self.session.key, keys);
+        }
+    }
+    pub(super) fn schedule_workspace(&mut self) {
+        if let Some(w) = &mut self.workspace {
+            w.set_preferences(self.config);
+        }
+    }
+    pub(super) fn flush_workspace(&mut self) {
+        self.schedule_workspace();
+        if let Some(w) = &mut self.workspace {
+            if let Err(e) = w.flush() {
+                self.notice = e;
+            }
+        }
+    }
+    pub(super) fn check_workspace_flush(&mut self, ctx: &egui::Context) {
+        if let Some(next) = self.workspace.as_ref().and_then(WorkspaceState::next_flush) {
+            if next <= Instant::now() {
+                self.flush_workspace();
+            }
+            if let Some(next) = self.workspace.as_ref().and_then(WorkspaceState::next_flush) {
+                ctx.request_repaint_after(next.saturating_duration_since(Instant::now()));
+            }
+        }
+    }
+
+    fn save_destination(&self, save_as: bool) -> Option<PathBuf> {
+        if !save_as && self.session.path.is_some() {
+            return self.session.path.clone();
+        }
+        let mut dialog = rfd::FileDialog::new().add_filter("url2spout", &["url2spout"]);
+        if let Some(path) = &self.session.path {
+            if let Some(parent) = path.parent() {
+                dialog = dialog.set_directory(parent);
+            }
+            if let Some(name) = path.file_name() {
+                dialog = dialog.set_file_name(name.to_string_lossy());
+            }
+        } else {
+            dialog = dialog.set_file_name("project.url2spout");
+        }
+        dialog.save_file()
+    }
+    fn choose_open(&mut self, ctx: &egui::Context) {
+        let path = rfd::FileDialog::new()
+            .add_filter("url2spout", &["url2spout"])
+            .pick_file();
+        self.open_selection(path, false, ctx);
+    }
+    pub(super) fn project_tools(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let l = self.config.language;
+        ui.add_enabled_ui(self.session.pending.is_none(), |ui| {
+            if ui.button(l.t("New", "新建")).clicked() {
+                self.request_action(PendingAction::New, ctx);
+            }
+            if ui.button(l.t("Open", "打开")).clicked() {
+                self.choose_open(ctx);
+            }
+            if self.session.active {
+                for (label, save_as) in [
+                    (l.t("Save", "保存"), false),
+                    (l.t("Save as", "另存为"), true),
+                ] {
+                    if ui.button(label).clicked() {
+                        if let Some(path) = self.save_destination(save_as) {
+                            if let Err(e) = self.save_to(&path) {
+                                self.notice = e;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+    pub(super) fn home(&mut self, ctx: &egui::Context) {
+        let l = self.config.language;
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading(l.t("Projects", "工程"));
+            if ui.button(l.t("New project", "新建工程")).clicked() {
+                self.request_action(PendingAction::New, ctx);
+            }
+            if ui.button(l.t("Open project…", "打开工程…")).clicked() {
+                self.choose_open(ctx);
+            }
+            self.import_button(ui, ctx);
+        });
+    }
+    pub(super) fn import_button(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let l = self.config.language;
+        if ui
+            .button(l.t("Import legacy sources…", "导入旧版来源…"))
+            .clicked()
+        {
+            let path = rfd::FileDialog::new()
+                .set_directory(self.file.parent().unwrap())
+                .add_filter("JSON", &["json"])
+                .pick_file();
+            self.open_selection(path, true, ctx);
+        }
+    }
+    pub(super) fn project_prompt(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = self.session.prompt else {
+            return;
+        };
+        let l = self.config.language;
+        let mut open = true;
+        let mut choice = None;
+        egui::Window::new(l.t("Project", "工程"))
+            .id("project-prompt".into())
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0., 0.])
+            .show(ctx, |ui| {
+                match prompt {
+                    Prompt::Missing => {
+                        ui.label(l.t(
+                            "These sources have missing HTML files. Continue opening the project?",
+                            "以下来源的 HTML 文件缺失。继续打开工程？",
+                        ));
+                        if let Some(p) = self.session.pending.as_ref().and_then(PendingAction::candidate) {
+                            egui::ScrollArea::vertical().max_height(240.).show(ui, |ui| {
+                                for m in &p.missing_assets {
+                                    ui.label(format!("{} — {}", m.label, m.path.display()));
+                                }
+                            });
+                        }
+                        if ui.button(l.t("Continue", "继续")).clicked() {
+                            choice = Some(Choice::Continue);
+                        }
+                    }
+                    Prompt::Draft => {
+                        ui.label(l.t(
+                            "Some source properties have not been applied. Leave without applying these drafts?",
+                            "有尚未应用的来源属性。要放弃这些草稿并离开吗？",
+                        ));
+                        if ui.button(l.t("Return to properties", "返回属性")).clicked() {
+                            choice = Some(Choice::Return);
+                        }
+                        if ui.button(l.t("Discard drafts and continue", "放弃草稿并继续")).clicked() {
+                            choice = Some(Choice::Discard);
+                        }
+                    }
+                    Prompt::Unsaved => {
+                        ui.label(l.t("Save applied changes before leaving this project?", "离开工程前保存已应用的更改吗？"));
+                        if ui.button(l.t("Save", "保存")).clicked() {
+                            choice = Some(Choice::Save);
+                        }
+                        if ui.button(l.t("Don't save", "不保存")).clicked() {
+                            choice = Some(Choice::Discard);
+                        }
+                    }
+                }
+                if ui.button(l.t("Cancel", "取消")).clicked() {
+                    choice = Some(Choice::Cancel);
+                }
+            });
+        if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            choice = Some(Choice::Cancel);
+        }
+        if let Some(choice) = choice {
+            self.resolve_prompt(choice, ctx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::test_backend::{Event, EVENTS};
+
+    #[test]
+    fn applied_edits_never_autosave_legacy_file() {
+        let (mut app, dir) = super::super::history_tests::fixture();
+        app.drafts.get_mut(&1).unwrap().css = "body{color:red}".into();
+        app.apply();
+        assert!(!dir.path().join("sources.json").exists());
+    }
+
+    #[test]
+    fn canceled_and_failed_switches_keep_old_stream_drafts_and_history() {
+        let (mut app, dir) = super::super::history_tests::fixture();
+        let ctx = egui::Context::default();
+        let path_a = dir.path().join("A.json");
+        app.save_to(&path_a).unwrap();
+        app.change_playback(1, Playback::Playing);
+        app.drafts.get_mut(&1).unwrap().css = "applied".into();
+        app.apply();
+        app.drafts.get_mut(&1).unwrap().css = "draft".into();
+        EVENTS.with_borrow_mut(Vec::clear);
+        let path_b = dir.path().join("B.json");
+        let mut b = ProjectDoc::new_in(dir.path()).unwrap();
+        b.add("./missing.html", b.defaults);
+        b.add("https://live.example", b.defaults);
+        ProjectStore::write(&b, b.base_dir(), &path_b).unwrap();
+        let key = WorkspaceKey::for_path(&path_b).unwrap();
+        app.workspace
+            .as_mut()
+            .unwrap()
+            .set_last_running(&key, vec![b.sources[1].key.clone()]);
+        for cancel_at in 0..5 {
+            app.open_selection(None, false, &ctx);
+            app.open_selection(Some(path_b.clone()), false, &ctx);
+            assert_eq!(app.session.prompt, Some(Prompt::Missing));
+            if cancel_at > 0 {
+                app.resolve_prompt(Choice::Continue, &ctx);
+            }
+            if cancel_at > 1 {
+                app.resolve_prompt(Choice::Discard, &ctx);
+            }
+            match cancel_at {
+                3 => app.finish_prompt_save(None, &ctx),
+                4 => app.finish_prompt_save(Some(dir.path().to_owned()), &ctx),
+                _ => app.resolve_prompt(Choice::Cancel, &ctx),
+            }
+            assert!(app.session.prompt.is_none());
+            assert_eq!(app.session.path.as_ref(), Some(&path_a));
+            assert_eq!(app.drafts[&1].css, "draft");
+            assert!(app.history.peek(Direction::Undo).is_some());
+            assert!(app.session.is_dirty());
+            EVENTS.with_borrow(|e| assert!(e.is_empty()));
+        }
+        app.config.autostart = true;
+        app.open_selection(Some(path_b.clone()), false, &ctx);
+        app.resolve_prompt(Choice::Continue, &ctx);
+        app.resolve_prompt(Choice::Discard, &ctx);
+        app.resolve_prompt(Choice::Discard, &ctx);
+        assert_eq!(app.session.path, Some(path_b));
+        assert!(app.history.peek(Direction::Undo).is_none());
+        assert_eq!(app.session.missing.len(), 1);
+        assert!(app.session.missing.contains_key(&b.sources[0].key));
+        app.drafts.get_mut(&1).unwrap().address = "https://replacement.example".into();
+        app.apply();
+        assert!(app.session.missing.is_empty());
+        EVENTS.with_borrow(|e| assert_eq!(e, &[Event::Close(1), Event::Open(2)]));
+    }
+
+    #[test]
+    fn invalid_open_and_failed_quit_save_keep_the_named_project_running() {
+        let (mut app, dir) = super::super::history_tests::fixture();
+        let ctx = egui::Context::default();
+        let path = dir.path().join("A.url2spout");
+        app.save_to(&path).unwrap();
+        app.change_playback(1, Playback::Playing);
+        app.drafts.get_mut(&1).unwrap().css = "changed".into();
+        app.apply();
+        let old_bytes = std::fs::read(&path).unwrap();
+        EVENTS.with_borrow_mut(Vec::clear);
+        let broken = dir.path().join("broken.url2spout");
+        std::fs::write(&broken, "{").unwrap();
+        app.open_selection(Some(broken), false, &ctx);
+        assert!(!app.notice.is_empty());
+        assert!(app.session.pending.is_none());
+        assert!(app.save_to(dir.path()).is_err());
+        app.request_tray_quit(&ctx);
+        app.request_tray_quit(&ctx);
+        assert_eq!(app.session.prompt, Some(Prompt::Unsaved));
+        app.finish_prompt_save(Some(dir.path().to_owned()), &ctx);
+        assert!(app.session.pending.is_none());
+        assert!(!app.quitting && app.session.is_dirty());
+        assert_eq!(app.session.path.as_ref(), Some(&path));
+        assert_eq!(std::fs::read(path).unwrap(), old_bytes);
+        assert!(app.history.peek(Direction::Undo).is_some());
+        EVENTS.with_borrow(|e| assert!(e.is_empty()));
+    }
+
+    #[test]
+    fn home_and_legacy_import_do_not_create_or_replace_a_project_file() {
+        let (mut app, dir) = super::super::history_tests::fixture();
+        let ctx = egui::Context::default();
+        app.session = ProjectSession::home();
+        app.drafts.clear();
+        app.select(None);
+        let absent = dir.path().join("moved.url2spout");
+        app.open_selection(Some(absent.clone()), false, &ctx);
+        assert!(!app.session.active && !absent.exists());
+        let mut legacy = Config::default();
+        legacy.add("https://old.example", legacy.defaults);
+        legacy.language = Language::Chinese;
+        legacy.save(&app.file).unwrap();
+        let bytes = std::fs::read(&app.file).unwrap();
+        app.config.language = Language::English;
+        app.open_selection(Some(app.file.clone()), true, &ctx);
+        assert!(app.session.active && app.session.path.is_none() && app.session.is_dirty());
+        assert_eq!(app.session.doc.sources[0].address, "https://old.example");
+        assert!(app.config.language == Language::English);
+        assert!(app.save_to(&app.file.clone()).is_err());
+        assert_eq!(std::fs::read(&app.file).unwrap(), bytes);
+        app.request_action(PendingAction::New, &ctx);
+        app.resolve_prompt(Choice::Discard, &ctx);
+        assert!(app.session.doc.sources.is_empty() && app.session.path.is_none());
+        assert!(!app.session.is_dirty());
+    }
+
+    #[test]
+    fn reopening_same_project_after_save_uses_the_updated_file() {
+        let (mut app, dir) = super::super::history_tests::fixture();
+        let path = dir.path().join("live.url2spout");
+        let ctx = egui::Context::default();
+        app.save_to(&path).unwrap();
+        app.drafts.get_mut(&1).unwrap().css = "applied".into();
+        app.apply();
+        app.open_selection(Some(path), false, &ctx);
+        app.resolve_prompt(Choice::Save, &ctx);
+        assert_eq!(app.session.doc.sources[0].css, "applied");
+        assert!(!app.session.is_dirty());
+    }
+
+    #[test]
+    fn save_as_keeps_local_draft_and_history_targets() {
+        let (mut app, dir) = super::super::history_tests::fixture();
+        let file = dir.path().join("old.html");
+        std::fs::write(&file, "test").unwrap();
+        let path = dir.path().join("A.url2spout");
+        app.drafts.get_mut(&1).unwrap().address = "./old.html".into();
+        app.apply();
+        app.save_to(&path).unwrap();
+        app.drafts.get_mut(&1).unwrap().address = "https://applied.example".into();
+        app.apply();
+        app.drafts.get_mut(&1).unwrap().address = "file:./old.html?x=2#draft".into();
+        let draft_target = app.drafts[&1].location().unwrap();
+        app.save_to(&dir.path().join("nested/B.url2spout")).unwrap();
+        assert_eq!(app.drafts[&1].location().unwrap(), draft_target);
+        app.replay(Direction::Undo).unwrap();
+        assert_eq!(
+            app.session.doc.sources[0].location().unwrap(),
+            url::Url::from_file_path(file).unwrap().as_str()
+        );
+    }
+
+    #[test]
+    fn saving_and_undo_leave_only_a_draft_to_confirm_on_quit() {
+        let (mut app, dir) = super::super::history_tests::fixture();
+        let ctx = egui::Context::default();
+        assert!(app.session.path.is_none());
+        app.save_to(&dir.path().join("first.json")).unwrap();
+        app.drafts.get_mut(&1).unwrap().css = "applied".into();
+        app.apply();
+        assert!(app.session.is_dirty());
+        app.replay(Direction::Undo).unwrap();
+        assert!(!app.session.is_dirty());
+        app.drafts.get_mut(&1).unwrap().css = "draft".into();
+        let dest = dir.path().join("sub/second.json");
+        app.save_to(&dest).unwrap();
+        assert_eq!(ProjectStore::read(&dest).unwrap().doc.sources[0].css, "");
+        assert!(app.history.peek(Direction::Redo).is_some());
+        app.hidden = true;
+        app.request_tray_quit(&ctx);
+        assert!(!app.hidden);
+        assert_eq!(app.session.prompt, Some(Prompt::Draft));
+        app.resolve_prompt(Choice::Return, &ctx);
+        assert_eq!(app.drafts[&1].css, "draft");
+        assert!(!app.quitting);
+        assert!(app.session.prompt.is_none());
+    }
+}

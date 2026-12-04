@@ -79,16 +79,10 @@ impl Tray {
             unsafe {
                 let show = if IsIconic(hwnd) != 0 { 9 } else { 5 };
                 ShowWindow(hwnd, show);
-                if !exit {
-                    SetForegroundWindow(hwnd);
-                }
+                SetForegroundWindow(hwnd);
             }
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(if exit {
-                ViewportCommand::Close
-            } else {
-                ViewportCommand::Focus
-            });
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
             ctx.request_repaint();
         };
         let open = activate.clone();

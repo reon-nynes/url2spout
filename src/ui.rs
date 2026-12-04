@@ -1,3 +1,10 @@
+mod project_session;
+use crate::{
+    project::{PreparedProject, ProjectDoc, ProjectStore},
+    workspace_state::{AppPreferences, WorkspaceKey, WorkspaceState},
+};
+use project_session::*;
+use std::path::Path;
 mod lifecycle;
 use crate::native::PreviewPlacement;
 use crate::{
@@ -99,12 +106,12 @@ fn take_history_commands(ctx: &egui::Context, modal: bool, drag: bool) -> Vec<Di
 }
 
 struct App {
-    config: Config,
+    config: AppPreferences,
+    session: ProjectSession,
+    workspace: Option<WorkspaceState>,
     hwnd: isize,
     file: PathBuf,
-    writable: bool,
-    #[cfg(test)]
-    save_attempts: usize,
+
     runtime: Runtime,
     selected: Option<u64>,
     drafts: BTreeMap<u64, Source>,
@@ -147,14 +154,18 @@ impl App {
             })
             .unwrap_or(0);
         let file = Config::path();
-        let (config, writable, notice) = match Config::load(&file) {
-            Ok(c) => (c, true, String::new()),
-            Err(e) => (
-                Config::default(),
-                false,
-                format!("Could not load settings. Saving is disabled for this session. {e}"),
-            ),
+        let (workspace, notice) = match WorkspaceState::load(file.parent().unwrap()) {
+            Ok(state) => (Some(state), String::new()),
+            Err(error) => (None, error),
         };
+        let config = workspace
+            .as_ref()
+            .map(WorkspaceState::preferences)
+            .unwrap_or_default();
+        let recent = workspace
+            .as_ref()
+            .and_then(|w| w.last_project())
+            .map(Path::to_owned);
         let metrics = std::env::var_os("URL2SPOUT_BENCHMARK")
             .and_then(|_| std::fs::File::create(file.with_file_name("metrics.tsv")).ok());
         let mut app = Self {
@@ -167,9 +178,8 @@ impl App {
             gesture_offers: 0,
             config,
             file,
-            writable,
-            #[cfg(test)]
-            save_attempts: 0,
+            session: ProjectSession::home(),
+            workspace,
             runtime: Runtime {
                 api,
                 active: BTreeMap::new(),
@@ -196,16 +206,9 @@ impl App {
             next_stats: Instant::now(),
         };
         app.init_tray(ctx);
-        if app.config.autostart {
-            for s in &app.config.sources {
-                if app.config.last_running.contains(&s.id) {
-                    if let Err(e) = app.runtime.start(s, app.config.transparent) {
-                        app.notice = format!("{}: {e}", s.label);
-                    }
-                }
-            }
+        if let Some(path) = recent {
+            app.open_selection(Some(path), false, ctx);
         }
-        app.select(app.config.sources.first().map(|s| s.id));
         app
     }
     fn init_tray(&mut self, ctx: &egui::Context) {
@@ -213,17 +216,6 @@ impl App {
             match Tray::new(ctx, self.hwnd, self.config.language) {
                 Ok(t) => self.tray = Some(t),
                 Err(e) => self.notice = e,
-            }
-        }
-    }
-    fn save(&mut self) {
-        if self.writable {
-            #[cfg(test)]
-            {
-                self.save_attempts += 1;
-            }
-            if let Err(e) = self.config.save(&self.file) {
-                self.notice = format!("Could not save settings: {e}");
             }
         }
     }
@@ -273,10 +265,11 @@ impl App {
         }
     }
     fn select(&mut self, id: Option<u64>) {
+        self.flush_workspace();
         self.cancel_resize();
         self.transform = transform::Transform::default();
         self.selected = id;
-        if let Some(source) = self.config.sources.iter().find(|s| Some(s.id) == id) {
+        if let Some(source) = self.session.doc.sources.iter().find(|s| Some(s.id) == id) {
             self.drafts
                 .entry(source.id)
                 .or_insert_with(|| source.clone());
@@ -300,7 +293,8 @@ impl App {
             return;
         };
         let canvas_changed = self
-            .config
+            .session
+            .doc
             .sources
             .iter()
             .find(|s| s.id == next.id)
@@ -312,7 +306,14 @@ impl App {
         }
     }
     fn resize_from_preview(&mut self, id: u64, [width, height]: [u32; 2]) {
-        let Some(mut next) = self.config.sources.iter().find(|s| s.id == id).cloned() else {
+        let Some(mut next) = self
+            .session
+            .doc
+            .sources
+            .iter()
+            .find(|s| s.id == id)
+            .cloned()
+        else {
             return;
         };
         next.canvas.width = width;
@@ -324,7 +325,8 @@ impl App {
     }
     fn commit_source(&mut self, next: Source, record: bool) -> Result<(), String> {
         let current = self
-            .config
+            .session
+            .doc
             .sources
             .iter_mut()
             .find(|s| s.id == next.id)
@@ -353,8 +355,9 @@ impl App {
                 self.placed = None;
             }
             self.runtime
-                .apply(current, &next, self.config.transparent)?;
+                .apply(current, &next, self.session.doc.transparent)?;
         }
+        self.session.missing.remove(&current.key);
         let before = std::mem::replace(current, next);
         if let Some(draft) = self.drafts.get_mut(&before.id) {
             merge_replayed(draft, &before, current);
@@ -363,7 +366,6 @@ impl App {
         self.last_preview = None;
         self.preview = None;
         self.next_preview = Instant::now();
-        self.save();
         if let Some((before, after)) = entry {
             self.history.record(before, after);
         }
@@ -391,7 +393,8 @@ impl App {
         Ok(())
     }
     fn history_modal(&self, ctx: &egui::Context) -> bool {
-        self.adding
+        self.session.pending.is_some()
+            || self.adding
             || self.settings
             || self.delete_target.is_some()
             || (self.properties && ctx.screen_rect().width() < COMPACT_WIDTH)
@@ -414,6 +417,7 @@ impl App {
                     ui.label(RichText::new("url2spout").size(21.).strong());
                     ui.separator();
                     ui.colored_label(appearance::muted(ui), l.t("Browser sources", "浏览器来源"));
+                    self.project_tools(ui, ctx);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(l.t("Settings", "设置")).clicked() {
                             self.settings = true;
@@ -425,7 +429,8 @@ impl App {
                             let entry = self.history.peek(dir);
                             let label = entry.map(|e| {
                                 let (id, fallback) = e.target();
-                                self.config
+                                self.session
+                                    .doc
                                     .sources
                                     .iter()
                                     .find(|s| s.id == id)
@@ -471,8 +476,21 @@ impl App {
             .width_range(160.0..=285.)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.strong(l.t("Sources", "来源"));
-                    ui.colored_label(appearance::muted(ui), self.config.sources.len().to_string());
+                    let title = self
+                        .session
+                        .path
+                        .as_deref()
+                        .and_then(Path::file_name)
+                        .map(|n| n.to_string_lossy())
+                        .unwrap_or_else(|| l.t("Untitled", "未命名工程").into());
+                    ui.strong(format!(
+                        "{title}{}",
+                        if self.session.is_dirty() { " *" } else { "" }
+                    ));
+                    ui.colored_label(
+                        appearance::muted(ui),
+                        self.session.doc.sources.len().to_string(),
+                    );
                 });
                 ui.add_space(5.);
                 if ui
@@ -488,7 +506,7 @@ impl App {
                 ui.add_space(6.);
                 let mut action = None;
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    for s in &self.config.sources {
+                    for s in &self.session.doc.sources {
                         if let Some(clicked) = self.row_icons.row(
                             ui,
                             l,
@@ -497,6 +515,13 @@ impl App {
                             self.selected == Some(s.id),
                         ) {
                             action = Some(clicked);
+                        }
+                        if let Some(path) = self.session.missing.get(&s.key) {
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                l.t("HTML file missing", "HTML 文件缺失"),
+                            )
+                            .on_hover_text(path.display().to_string());
                         }
                     }
                 });
@@ -562,7 +587,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button(l.t("Actions", "操作"), |ui| {
                     if ui.button(l.t("Duplicate", "复制来源")).clicked() {
-                        if let Some(copy) = self.config.duplicate(id) {
+                        if let Some(copy) = self.session.doc.duplicate(id) {
                             self.record_insertion(copy);
                         }
                         ui.close_menu();
@@ -578,7 +603,7 @@ impl App {
         let changed = self
             .selected
             .and_then(|id| self.drafts.get(&id))
-            .is_some_and(|d| self.config.sources.iter().find(|s| s.id == d.id) != Some(d));
+            .is_some_and(|d| self.session.doc.sources.iter().find(|s| s.id == d.id) != Some(d));
         egui::TopBottomPanel::bottom("apply-bar").show_inside(ui, |ui| {
             ui.add_space(5.);
             let color = appearance::accent(ui.visuals().dark_mode);
@@ -655,7 +680,7 @@ impl App {
             .show(ctx, |ui| {
                 let Some(s) = self
                     .selected
-                    .and_then(|id| self.config.sources.iter().find(|s| s.id == id))
+                    .and_then(|id| self.session.doc.sources.iter().find(|s| s.id == id))
                     .cloned()
                 else {
                     ui.centered_and_justified(|ui| {
@@ -727,7 +752,7 @@ impl App {
                             self.config.energy_saving = !self.config.energy_saving;
                             self.preview = None;
                             self.last_preview = None;
-                            self.save();
+                            self.schedule_workspace();
                         }
                         if ui
                             .add_enabled(
@@ -925,13 +950,15 @@ impl App {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button(l.t("Add source", "添加来源")).clicked() {
                                 let trial = self
-                                    .config
-                                    .source_candidate(&self.new_address, self.config.defaults);
+                                    .session
+                                    .doc
+                                    .source_candidate(&self.new_address, self.session.doc.defaults);
                                 match trial.validate() {
                                     Ok(()) => {
                                         let id = self
-                                            .config
-                                            .add(&self.new_address, self.config.defaults);
+                                            .session
+                                            .doc
+                                            .add(&self.new_address, self.session.doc.defaults);
                                         self.record_insertion(id);
                                         self.adding = false;
                                     }
@@ -949,7 +976,7 @@ impl App {
                 .collapsible(false)
                 .resizable(false)
                 .show(ctx, |ui| {
-                    if let Some(source) = self.config.sources.iter().find(|s| s.id == id) {
+                    if let Some(source) = self.session.doc.sources.iter().find(|s| s.id == id) {
                         ui.strong(&source.label);
                     }
                     ui.label(l.t(
@@ -968,7 +995,8 @@ impl App {
                 });
         }
         if self.settings {
-            let before = self.config.clone();
+            let before = self.config;
+            let was_transparent = self.session.doc.transparent;
             let mut open = true;
             egui::Window::new(l.t("Settings", "设置"))
                 .id("global-settings".into())
@@ -1000,7 +1028,7 @@ impl App {
                         ),
                     );
                     ui.checkbox(
-                        &mut self.config.transparent,
+                        &mut self.session.doc.transparent,
                         l.t("Force transparent page background", "强制网页背景透明"),
                     );
                     ui.checkbox(
@@ -1014,7 +1042,7 @@ impl App {
 
                     ui.separator();
                     ui.strong(l.t("New-source defaults", "新来源默认值"));
-                    canvas(ui, &mut self.config.defaults, l);
+                    canvas(ui, &mut self.session.doc.defaults, l);
                     ui.separator();
                     if ui
                         .button(l.t("Clear browser cache", "清除浏览器缓存"))
@@ -1026,21 +1054,22 @@ impl App {
                             "Cache clearing timed out.".into()
                         };
                     }
+                    self.import_button(ui, ctx);
                     if ui.button(l.t("Quit application", "彻底退出")).clicked() {
                         self.quit(ctx);
                     }
                 });
             self.settings = open;
-            if self.config != before {
+            if self.config != before || self.session.doc.transparent != was_transparent {
                 if before.language != self.config.language {
                     if let Some(tray) = &self.tray {
                         tray.set_language(self.config.language);
                     }
                 }
-                if self.config.transparent != before.transparent {
-                    for s in &self.config.sources {
+                if self.session.doc.transparent != was_transparent {
+                    for s in &self.session.doc.sources {
                         if self.runtime.active.contains_key(&s.id) {
-                            self.runtime.api.css(s, self.config.transparent);
+                            self.runtime.api.css(s, self.session.doc.transparent);
                         }
                     }
                 }
@@ -1048,14 +1077,13 @@ impl App {
                     self.preview = None;
                     self.last_preview = None;
                 }
-                self.save();
+                self.schedule_workspace();
             }
         }
     }
 
     fn quit(&mut self, ctx: &egui::Context) {
-        self.quitting = true;
-        ctx.send_viewport_cmd(ViewportCommand::Close);
+        self.request_action(PendingAction::Quit, ctx);
     }
 }
 impl eframe::App for App {
@@ -1064,8 +1092,8 @@ impl eframe::App for App {
             if tray.restored.swap(false, Ordering::AcqRel) {
                 self.hidden = false;
             }
-            if tray.quit.load(Ordering::Acquire) {
-                self.quitting = true;
+            if tray.quit.swap(false, Ordering::AcqRel) {
+                self.request_tray_quit(ctx);
             }
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
@@ -1075,6 +1103,7 @@ impl eframe::App for App {
             if self.tray.is_some() {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
                 self.cancel_resize();
+                self.flush_workspace();
                 self.hidden = true;
                 self.transform = transform::Transform::default();
                 self.preview = None;
@@ -1091,6 +1120,7 @@ impl eframe::App for App {
                 (self.runtime.api.detach_preview)(id);
             }
         }
+        self.check_workspace_flush(ctx);
         if self.hidden {
             return;
         }
@@ -1126,6 +1156,13 @@ impl eframe::App for App {
             self.transform.pending_size().is_some(),
         ) {
             self.run_history(dir);
+        }
+        if self.session.pending.is_some() {
+            if let Some((id, _)) = self.placed.take() {
+                (self.runtime.api.detach_preview)(id);
+            }
+            self.project_prompt(ctx);
+            return;
         }
         self.top(ctx);
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
@@ -1169,10 +1206,21 @@ impl eframe::App for App {
                 });
             });
         });
-        self.list(ctx);
-        self.inspector(ctx);
-        self.monitor(ctx);
-        self.dialogs(ctx);
+        if self.session.pending.is_some() {
+            if let Some((id, _)) = self.placed.take() {
+                (self.runtime.api.detach_preview)(id);
+            }
+            self.project_prompt(ctx);
+        } else if self.session.active {
+            self.list(ctx);
+            self.inspector(ctx);
+            self.monitor(ctx);
+            self.dialogs(ctx);
+        } else {
+            self.home(ctx);
+            self.dialogs(ctx);
+        }
+        self.check_workspace_flush(ctx);
         if !self.runtime.active.is_empty() {
             ctx.request_repaint_after(if self.config.energy_saving {
                 Duration::from_secs(1)
@@ -1183,8 +1231,8 @@ impl eframe::App for App {
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.cancel_resize();
-        self.config.last_running = self.runtime.active.keys().copied().collect();
-        self.save();
+        self.remember_running();
+        self.flush_workspace();
     }
 }
 fn physical_rect(r: egui::Rect, px: f32) -> crate::native::PreviewRect {
@@ -1261,16 +1309,17 @@ mod history_tests {
         native::test_backend::{Event, API, EVENTS},
     };
 
-    fn fixture() -> (App, tempfile::TempDir) {
+    pub(super) fn fixture() -> (App, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();
-        let mut config = Config::default();
-        config.add("https://a.example", config.defaults);
-        config.add("https://b.example", config.defaults);
+        let mut doc = ProjectDoc::new_in(dir.path()).unwrap();
+        doc.add("https://a.example", doc.defaults);
+        doc.add("https://b.example", doc.defaults);
         let mut app = App {
-            config,
+            config: AppPreferences::default(),
+            session: ProjectSession::active(doc, None),
+            workspace: Some(WorkspaceState::load(dir.path()).unwrap()),
             file: dir.path().join("sources.json"),
-            writable: true,
             runtime: Runtime {
                 api: &API,
                 active: BTreeMap::new(),
@@ -1302,7 +1351,6 @@ mod history_tests {
             gesture_duration_us: None,
             gesture_offers: 0,
             hwnd: 0,
-            save_attempts: 0,
         };
         EVENTS.with_borrow_mut(Vec::clear);
         app.select(Some(1));
@@ -1312,7 +1360,10 @@ mod history_tests {
     #[test]
     fn lifecycle_history_restores_deleted_paused_source_and_prior_edits() {
         let (mut app, _temp) = fixture();
-        let id = app.config.add("https://new.example", app.config.defaults);
+        let id = app
+            .session
+            .doc
+            .add("https://new.example", app.session.doc.defaults);
         app.record_insertion(id);
         app.change_playback(id, Playback::Playing);
         app.drafts.get_mut(&id).unwrap().label = "overlay".into();
@@ -1324,25 +1375,25 @@ mod history_tests {
         app.drafts.get_mut(&id).unwrap().css = "unapplied".into();
         app.delete_source(id);
         assert!(!app.runtime.active.contains_key(&id));
-        assert_eq!(app.config.sources.len(), 2);
+        assert_eq!(app.session.doc.sources.len(), 2);
         app.replay(Undo).unwrap();
         assert_eq!(app.selected, Some(id));
-        assert_eq!(app.config.sources[2].label, "overlay");
+        assert_eq!(app.session.doc.sources[2].label, "overlay");
         assert_eq!(app.drafts[&id].css, "unapplied");
         assert_eq!(app.playback(id), Playback::Paused);
         app.replay(Undo).unwrap();
         assert_eq!(app.playback(id), Playback::Playing);
         app.replay(Undo).unwrap();
-        assert_eq!(app.config.sources[2].label, "new.example");
+        assert_eq!(app.session.doc.sources[2].label, "new.example");
         app.replay(Undo).unwrap();
         assert_eq!(app.playback(id), Playback::Stopped);
         app.replay(Undo).unwrap();
         assert_eq!(app.selected, Some(1));
-        assert_eq!(app.config.sources.len(), 2);
+        assert_eq!(app.session.doc.sources.len(), 2);
         for _ in 0..5 {
             app.replay(Redo).unwrap();
         }
-        assert!(app.config.sources.iter().all(|s| s.id != id));
+        assert!(app.session.doc.sources.iter().all(|s| s.id != id));
         assert!(app.history.peek(Redo).is_none());
     }
 
@@ -1376,20 +1427,19 @@ mod history_tests {
         let (mut app, dir) = fixture();
         let file = dir.path().join("overlay.html");
         std::fs::write(&file, "hello").unwrap();
-        app.config.set_project_base(dir.path());
-        app.config.sources[0].address = "./overlay.html".into();
-        let source_key = app.config.sources[0].key.clone();
+        app.session.doc.sources[0].address = "./overlay.html".into();
+        let source_key = app.session.doc.sources[0].key.clone();
         app.change_playback(1, Playback::Playing);
         assert_eq!(app.playback(1), Playback::Playing);
         app.delete_source(1);
         std::fs::remove_file(&file).unwrap();
         assert!(app.replay(Undo).is_err());
         assert_eq!(app.selected, Some(2));
-        assert_eq!(app.config.sources.len(), 1);
+        assert_eq!(app.session.doc.sources.len(), 1);
         std::fs::write(&file, "again").unwrap();
         app.replay(Undo).unwrap();
-        assert_eq!(app.config.sources[0].id, 1);
-        assert_eq!(app.config.sources[0].key, source_key);
+        assert_eq!(app.session.doc.sources[0].id, 1);
+        assert_eq!(app.session.doc.sources[0].key, source_key);
         assert_eq!(app.playback(1), Playback::Playing);
     }
 
@@ -1404,7 +1454,7 @@ mod history_tests {
     #[test]
     fn renaming_a_sender_invalidates_its_old_presentation() {
         let (mut app, _profile) = fixture();
-        let mut source = app.config.sources[0].clone();
+        let mut source = app.session.doc.sources[0].clone();
         let rect = crate::native::PreviewRect(0, 0, 320, 180);
         app.runtime.start(&source, true).unwrap();
         app.placed = Some((source.id, PreviewPlacement::new(rect, rect, 1.0)));
@@ -1420,7 +1470,7 @@ mod history_tests {
     }
 
     #[test]
-    fn replay_apply_restores_url_and_css_with_one_save() {
+    fn replay_apply_restores_url_and_css_without_autosave() {
         let (mut app, _dir) = fixture();
         let draft = app.drafts.get_mut(&app.selected.unwrap()).unwrap();
         draft.address = "https://edited.example/path".into();
@@ -1428,26 +1478,28 @@ mod history_tests {
         app.apply();
 
         app.select(Some(2));
-        let saves = app.save_attempts;
+
         app.replay(Undo).unwrap();
         assert_eq!(app.selected, Some(1));
-        assert_eq!(app.save_attempts, saves + 1);
-        let saved = Config::load(&app.file).unwrap();
+        assert!(!app.file.exists());
+        let saved = &app.session.doc;
         assert_eq!(saved.sources[0].address, "https://a.example");
         assert_eq!(saved.sources[0].css, "");
         assert!(app.replay(Undo).is_err());
 
         app.replay(Redo).unwrap();
-        assert_eq!(app.save_attempts, saves + 2);
-        let saved = Config::load(&app.file).unwrap();
+        assert!(!app.file.exists());
+        let saved = &app.session.doc;
         assert_eq!(saved.sources[0].address, "https://edited.example/path");
         assert_eq!(saved.sources[0].css, "body { color: red }");
     }
 
     #[test]
-    fn replay_completed_resize_updates_runtime_and_saved_size() {
+    fn replay_completed_resize_updates_runtime_and_document() {
         let (mut app, _dir) = fixture();
-        app.runtime.start(&app.config.sources[1], true).unwrap();
+        app.runtime
+            .start(&app.session.doc.sources[1], true)
+            .unwrap();
         app.select(Some(2));
         app.gesture(2, transform::Gesture::Begin, false);
         app.gesture(2, transform::Gesture::Update([1280, 720]), false);
@@ -1457,8 +1509,8 @@ mod history_tests {
 
         app.replay(Undo).unwrap();
         assert_eq!(app.selected, Some(2));
-        assert_eq!(app.save_attempts, 2);
-        let saved = Config::load(&app.file).unwrap();
+        assert!(!app.file.exists());
+        let saved = &app.session.doc;
         assert_eq!(saved.sources[1].canvas.width, 1920);
         assert_eq!(saved.sources[1].canvas.height, 1080);
         EVENTS.with_borrow(|events| {
@@ -1480,7 +1532,9 @@ mod history_tests {
     fn monitored_gesture_records_duration_and_viewport_offers() {
         let (mut app, dir) = fixture();
         app.metrics = Some(std::fs::File::create(dir.path().join("metrics.tsv")).unwrap());
-        app.runtime.start(&app.config.sources[1], true).unwrap();
+        app.runtime
+            .start(&app.session.doc.sources[1], true)
+            .unwrap();
         app.gesture(2, transform::Gesture::Begin, false);
         app.gesture(2, transform::Gesture::Update([900, 700]), false);
         app.gesture(2, transform::Gesture::Update([901, 700]), false);
@@ -1492,14 +1546,16 @@ mod history_tests {
     #[test]
     fn canceled_and_rejected_gestures_release_the_owner_without_saving() {
         let (mut app, _dir) = fixture();
-        app.runtime.start(&app.config.sources[0], true).unwrap();
+        app.runtime
+            .start(&app.session.doc.sources[0], true)
+            .unwrap();
         app.gesture(1, transform::Gesture::Begin, false);
         app.select(Some(2));
         app.select(Some(1));
         app.gesture(1, transform::Gesture::Begin, false);
         app.gesture(1, transform::Gesture::Commit([0, 0]), false);
         assert!(!app.notice.is_empty());
-        assert_eq!(app.save_attempts, 0);
+        assert!(!app.file.exists());
         assert!(app.history.peek(Undo).is_none());
         EVENTS.with_borrow(|events| {
             assert_eq!(
@@ -1520,7 +1576,9 @@ mod history_tests {
         for paused in [false, true] {
             let (mut app, _dir) = fixture();
             app.config.energy_saving = true;
-            app.runtime.start(&app.config.sources[0], true).unwrap();
+            app.runtime
+                .start(&app.session.doc.sources[0], true)
+                .unwrap();
             if paused {
                 app.runtime.set_paused(1, true);
             }
@@ -1532,17 +1590,14 @@ mod history_tests {
                 EVENTS.with_borrow(|events| assert!(events.is_empty()));
                 app.gesture(1, finish, false);
                 if matches!(finish, Cancel) {
-                    assert_eq!(app.save_attempts, 0);
-                    assert_eq!(app.config.sources[0].canvas.width, 1920);
+                    assert!(!app.file.exists());
+                    assert_eq!(app.session.doc.sources[0].canvas.width, 1920);
                     assert!(app.history.peek(Undo).is_none());
                     EVENTS.with_borrow(|events| assert!(events.is_empty()));
                 }
             }
-            assert_eq!(app.save_attempts, 1);
-            assert_eq!(
-                Config::load(&app.file).unwrap().sources[0].canvas.width,
-                500
-            );
+            assert!(!app.file.exists());
+            assert_eq!(app.session.doc.sources[0].canvas.width, 500);
             assert_eq!(app.runtime.active[&1].paused, paused);
             EVENTS.with_borrow(|events| assert_eq!(events, &[Event::Resize(1, 500, 450)]));
             app.replay(Undo).unwrap();
@@ -1551,16 +1606,13 @@ mod history_tests {
     }
 
     #[test]
-    fn stopped_gesture_only_saves_configuration() {
+    fn stopped_gesture_only_edits_the_document() {
         let (mut app, _dir) = fixture();
         app.gesture(1, transform::Gesture::Begin, false);
         app.gesture(1, transform::Gesture::Update([500, 450]), false);
         app.gesture(1, transform::Gesture::Commit([500, 450]), false);
-        assert_eq!(app.save_attempts, 1);
-        assert_eq!(
-            Config::load(&app.file).unwrap().sources[0].canvas.width,
-            500
-        );
+        assert!(!app.file.exists());
+        assert_eq!(app.session.doc.sources[0].canvas.width, 500);
         assert!(app.history.peek(Undo).is_some());
         EVENTS.with_borrow(|events| assert!(events.is_empty()));
     }
@@ -1568,7 +1620,7 @@ mod history_tests {
     #[test]
     fn rejected_navigation_keeps_active_source_and_configuration() {
         let (mut app, _dir) = fixture();
-        let old = app.config.sources[0].clone();
+        let old = app.session.doc.sources[0].clone();
         app.runtime.start(&old, true).unwrap();
         app.runtime.set_paused(old.id, true);
         let draft = app.drafts.get_mut(&old.id).unwrap();
@@ -1576,8 +1628,8 @@ mod history_tests {
         draft.canvas.width = 720;
         app.apply();
         assert!(app.notice.contains("could not accept"));
-        assert!(app.config.sources[0] == old);
-        assert_eq!(app.save_attempts, 0);
+        assert!(app.session.doc.sources[0] == old);
+        assert!(!app.file.exists());
         assert!(app.runtime.active[&old.id].paused);
         EVENTS.with_borrow(|events| {
             assert_eq!(
@@ -1595,8 +1647,10 @@ mod history_tests {
         let (mut app, dir) = fixture();
         let file = dir.path().join("page.html");
         std::fs::write(&file, "<p>Test</p>").unwrap();
-        app.config.sources[0].address = file.to_str().unwrap().into();
-        app.runtime.start(&app.config.sources[0], true).unwrap();
+        app.session.doc.sources[0].address = file.to_str().unwrap().into();
+        app.runtime
+            .start(&app.session.doc.sources[0], true)
+            .unwrap();
         app.drafts.get_mut(&app.selected.unwrap()).unwrap().address =
             "https://edited.example".into();
         app.apply();
@@ -1612,11 +1666,8 @@ mod history_tests {
             app.drafts.get(&app.selected.unwrap()).unwrap().label,
             "B draft"
         );
-        assert_eq!(app.save_attempts, 1);
-        assert_eq!(
-            Config::load(&app.file).unwrap().sources[0].address,
-            "https://edited.example"
-        );
+        assert!(!app.file.exists());
+        assert_eq!(app.session.doc.sources[0].address, "https://edited.example");
         EVENTS.with_borrow(|events| {
             assert_eq!(
                 events,
@@ -1630,10 +1681,7 @@ mod history_tests {
         std::fs::write(&file, "<p>Test</p>").unwrap();
         app.replay(Undo).unwrap();
         assert_eq!(app.selected, Some(1));
-        assert_eq!(
-            Config::load(&app.file).unwrap().sources[0].address,
-            file.to_str().unwrap()
-        );
+        assert_eq!(app.session.doc.sources[0].address, file.to_str().unwrap());
     }
 
     #[test]
@@ -1643,10 +1691,7 @@ mod history_tests {
         app.apply();
 
         app.replay(Undo).unwrap();
-        assert_eq!(
-            Config::load(&app.file).unwrap().sources[0].name,
-            "a.example"
-        );
+        assert_eq!(app.session.doc.sources[0].name, "a.example");
         assert!(app.runtime.active.is_empty());
         EVENTS.with_borrow(|events| assert!(events.is_empty()));
     }

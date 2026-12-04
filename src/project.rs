@@ -34,6 +34,21 @@ impl ProjectDoc {
         })
     }
 
+    pub fn add(&mut self, address: &str, canvas: Canvas) -> u64 {
+        let source = self.source_candidate(address, canvas);
+        crate::config::insert_source(&mut self.sources, source)
+    }
+
+    pub fn duplicate(&mut self, id: u64) -> Option<u64> {
+        let mut source = self.sources.iter().find(|s| s.id == id)?.clone();
+        source.key = uuid::Uuid::new_v4().to_string();
+        Some(crate::config::insert_source(&mut self.sources, source))
+    }
+
+    pub fn source_candidate(&self, address: &str, canvas: Canvas) -> Source {
+        Source::new_in(0, address, canvas, &self.base_dir)
+    }
+
     pub fn base_dir(&self) -> &Path {
         &self.base_dir
     }

@@ -60,6 +60,23 @@ pub struct History {
 }
 
 impl History {
+    pub(crate) fn visit_sources(&mut self, mut visit: impl FnMut(&mut Source)) {
+        for entry in self.undo.iter_mut().chain(&mut self.redo) {
+            match entry {
+                Entry::Edit { before, after } => {
+                    visit(before);
+                    visit(after);
+                }
+                Entry::Added(s) | Entry::Deleted(s) => {
+                    visit(&mut s.source);
+                    if let Some(draft) = &mut s.draft {
+                        visit(draft);
+                    }
+                }
+                Entry::Playback { .. } => {}
+            }
+        }
+    }
     pub fn record(&mut self, before: Source, after: Source) {
         assert_eq!(before.id, after.id);
         if before != after {
