@@ -220,6 +220,12 @@ public:
                const void *data, int w, int h) override {
     if (!matches_view(w, h))
       return;
+#ifdef URL2SPOUT_VERIFY
+    if (skip_resized_paint && holding) {
+      skip_resized_paint = false;
+      return;
+    }
+#endif
     paint(b, t, [&] {
       graphics.pixels(data, w, h);
       pixel = true;
@@ -245,7 +251,31 @@ public:
     };
     return matches(width, w) && matches(height, h);
   }
+  bool repaint_pending = false;
+  void await_software_viewport() {
+    if (!pixel || repaint_pending || received || stopping || load_failed || !browser)
+      return;
+    // A new CSS layout can arrive in the previous size's software buffer.
+    // Once a static page stops producing damage, request a correctly sized
+    // paint without passing that stale buffer to the preview or sender.
+    CefRefPtr<Page> self(this);
+    repaint_pending = CefPostDelayedTask(TID_UI, new Action([self] {
+      self->repaint_pending = false;
+      if (!self->received && self->pixel && !self->stopping &&
+          !self->load_failed && self->browser) {
+        self->browser->GetHost()->Invalidate(PET_VIEW);
+        self->await_software_viewport();
+      }
+    }), 100);
+  }
+#ifdef URL2SPOUT_VERIFY
+  bool skip_resized_paint = false;
+#endif
   void viewport(unsigned w, unsigned h) {
+#ifdef URL2SPOUT_VERIFY
+    skip_resized_paint = holding && pixel &&
+        GetEnvironmentVariableW(L"URL2SPOUT_TEST_DROP_CEF_RESIZED_PAINT", nullptr, 0);
+#endif
     width = w;
     height = h;
     received = false;
@@ -254,6 +284,7 @@ public:
       host->NotifyScreenInfoChanged();
       host->WasResized();
       host->Invalidate(PET_VIEW);
+      await_software_viewport();
     }
   }
   void info(Stats &s) {
