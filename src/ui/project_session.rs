@@ -610,6 +610,68 @@ mod tests {
     use crate::native::test_backend::{Event, EVENTS};
 
     #[test]
+    fn final_review_unrelated_legacy_json_preserves_clean_live_sender_and_history() {
+        let (mut app, dir) = super::super::history_tests::fixture();
+        let ctx = egui::Context::default();
+        let project = dir.path().join("current.url2spout");
+        app.save_to(&project).unwrap();
+        app.change_playback(1, Playback::Playing);
+        assert!(!app.session.is_dirty() && app.history.peek(Direction::Undo).is_some());
+        let unrelated = dir.path().join("other.json");
+        for bytes in [
+            r#"{"unrelated":1}"#,
+            r#"{"version":1,"views":{}}"#,
+            r#"{"sources":null}"#,
+        ] {
+            std::fs::write(&unrelated, bytes).unwrap();
+            EVENTS.with_borrow_mut(Vec::clear);
+            app.open_selection(Some(unrelated.clone()), true, &ctx);
+            assert_eq!(app.session.path.as_ref(), Some(&project));
+            assert_eq!(app.playback(1), Playback::Playing);
+            assert!(app.history.peek(Direction::Undo).is_some());
+            assert!(app.session.pending.is_none() && !app.session.is_dirty());
+            assert!(!app.notice.is_empty());
+            EVENTS.with_borrow(|events| assert!(events.is_empty()));
+        }
+        std::fs::write(&unrelated, r#"{"sources":[]}"#).unwrap();
+        app.open_selection(Some(unrelated), true, &ctx);
+        assert!(app.session.active && app.session.path.is_none());
+        assert!(app.session.doc.sources.is_empty() && app.runtime.active.is_empty());
+        assert!(app.history.peek(Direction::Undo).is_none());
+    }
+
+    #[test]
+    fn final_review_home_settings_only_shows_global_controls_until_new_project() {
+        let (mut app, _dir) = super::super::history_tests::fixture();
+        app.session = ProjectSession::home();
+        app.config.language = Language::English;
+        let ctx = egui::Context::default();
+        fn labels(app: &mut App, ctx: &egui::Context) -> String {
+            app.settings = true;
+            let render = |app: &mut App| ctx.run(egui::RawInput::default(), |ctx| app.dialogs(ctx));
+            let _ = render(app);
+            render(app)
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+        let home = labels(&mut app, &ctx);
+        assert!(home.contains("Dark theme"), "{home}");
+        assert!(!home.contains("Force transparent page background"));
+        assert!(!home.contains("New-source defaults"));
+        app.request_action(PendingAction::New, &ctx);
+        assert!(app.session.active && !app.session.is_dirty());
+        let project = labels(&mut app, &ctx);
+        assert!(project.contains("Force transparent page background"));
+        assert!(project.contains("New-source defaults"));
+    }
+
+    #[test]
     fn review_pending_add_address_survives_new_open_and_both_quit_paths() {
         let (mut app, dir) = super::super::history_tests::fixture();
         let ctx = egui::Context::default();

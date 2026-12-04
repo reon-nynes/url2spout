@@ -9,6 +9,53 @@ pub(super) struct InputTarget {
 }
 
 use crate::browser_input::BrowserInput;
+// egui-winit emits semantic Cut/Copy/Paste on key-down (including repeats)
+// but an ordinary Key on key-up. The semantic event has no physical code.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeldKey {
+    Normal { key: egui::Key, physical: egui::Key },
+    Clipboard(&'static [egui::Key]),
+}
+impl HeldKey {
+    fn matches(self, key: egui::Key, physical: egui::Key) -> bool {
+        match self {
+            Self::Normal { physical: held, .. } => held == physical,
+            Self::Clipboard(triggers) => triggers.contains(&key),
+        }
+    }
+    fn still_down(self, down: &impl Fn(egui::Key) -> bool) -> bool {
+        match self {
+            Self::Normal { key, .. } => down(key),
+            Self::Clipboard(triggers) => triggers.iter().copied().any(down),
+        }
+    }
+    fn clipboard(event: &egui::Event, down: &impl Fn(egui::Key) -> bool) -> Option<Self> {
+        use egui::Key::*;
+        let candidates: &'static [_] = match event {
+            egui::Event::Cut => &[X, Delete, Cut],
+            egui::Event::Copy => &[C, Insert, Copy],
+            egui::Event::Paste(_) => &[V, Insert, Paste],
+            _ => return None,
+        };
+        // A quick tap may already be up at the OS by the time this batch runs.
+        // In that case match its ordered key-up against the shortcut's aliases.
+        let triggers = candidates
+            .iter()
+            .find(|k| down(**k))
+            .map(std::slice::from_ref)
+            .unwrap_or(candidates);
+        Some(Self::Clipboard(triggers))
+    }
+    fn owns_command(self, command: Self) -> bool {
+        let Self::Clipboard(candidates) = command else {
+            return false;
+        };
+        match self {
+            Self::Normal { key, .. } => candidates.contains(&key),
+            Self::Clipboard(held) => held.iter().any(|k| candidates.contains(k)),
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct PageInput {
     owner: Option<u64>,
@@ -17,10 +64,10 @@ pub(super) struct PageInput {
     pointer: Option<Pos2>,
     css_pos: Pos2,
     buttons: u8,
-    keys: Vec<(egui::Key, egui::Key)>,
+    keys: Vec<HeldKey>,
     mods: u8,
-    // Physically held keys whose browser key-up has already been synthesized.
-    released: Vec<(egui::Key, egui::Key)>,
+    // Keys still held after their page stopped owning keyboard input.
+    released: Vec<HeldKey>,
     window_blurred: bool,
 }
 fn modifiers(m: egui::Modifiers) -> u8 {
@@ -73,8 +120,12 @@ impl PageInput {
     }
     pub(super) fn release(&mut self, mut send: impl FnMut(u64, BrowserInput)) {
         if let Some(id) = self.owner.take() {
-            for (key, physical) in self.keys.drain(..).rev() {
-                self.released.push((key, physical));
+            for held in self.keys.drain(..).rev() {
+                self.released.push(held);
+                // Clipboard commands already delivered their complete browser action.
+                let HeldKey::Normal { key, physical } = held else {
+                    continue;
+                };
                 send(
                     id,
                     BrowserInput::Key {
@@ -141,7 +192,7 @@ impl PageInput {
         }
         if !explicit_focus && self.window_blurred == raw.focused {
             if raw.focused {
-                self.released.retain(|&(key, _)| still_down(key));
+                self.released.retain(|held| held.still_down(&still_down));
             } else {
                 self.release(&mut send);
             }
@@ -163,7 +214,7 @@ impl PageInput {
                         }
                     }
                 } else if self.window_blurred {
-                    self.released.retain(|&(key, _)| still_down(key));
+                    self.released.retain(|held| held.still_down(&still_down));
                 }
                 stale_focus = false;
                 self.window_blurred = !focused;
@@ -180,7 +231,11 @@ impl PageInput {
             } = &event
             {
                 let physical = physical_key.unwrap_or(*key);
-                if let Some(i) = self.released.iter().position(|&(_, p)| p == physical) {
+                if let Some(i) = self
+                    .released
+                    .iter()
+                    .position(|held| held.matches(*key, physical))
+                {
                     if !pressed {
                         if !self.window_blurred {
                             let k = self.released.swap_remove(i);
@@ -208,6 +263,14 @@ impl PageInput {
                     raw.events.push(event);
                 }
                 continue;
+            }
+            if let Some(command) = HeldKey::clipboard(&event, &still_down) {
+                if self.released.iter().any(|held| held.owns_command(command)) {
+                    continue;
+                }
+                if self.focused && !self.keys.iter().any(|held| held.owns_command(command)) {
+                    self.keys.push(command);
+                }
             }
             let Some(t) = target else {
                 raw.events.push(event);
@@ -326,19 +389,32 @@ impl PageInput {
                     modifiers: m,
                 } if self.focused => {
                     let physical = physical_key.unwrap_or(*key);
-                    let k = (*key, physical);
-                    let held = self.keys.iter().position(|&(_, p)| p == physical);
+                    let k = HeldKey::Normal {
+                        key: *key,
+                        physical,
+                    };
+                    let held = self
+                        .keys
+                        .iter()
+                        .position(|held| held.matches(*key, physical));
                     if !*pressed && held.is_none() {
                         continue;
                     }
                     self.send_mods(id, modifiers(*m), &mut send);
-                    if *pressed && held.is_none() {
-                        self.keys.push(k);
+                    if *pressed {
+                        if let Some(i) = held {
+                            self.keys[i] = k;
+                        } else {
+                            self.keys.push(k);
+                        }
                     }
                     if !*pressed {
                         let previous = self.keys.remove(held.unwrap());
                         if losing_focus {
                             before_blur.push(previous);
+                        }
+                        if matches!(previous, HeldKey::Clipboard(_)) {
+                            continue;
                         }
                     }
                     let text = if *pressed && matches!(events.peek(), Some(Text(_))) {
@@ -844,6 +920,89 @@ mod tests {
             assert!(sent
                 .iter()
                 .any(|(_, e)| matches!(e, BrowserInput::Key { down: true, .. })));
+        }
+    }
+    #[test]
+    fn final_review_folded_clipboard_repeats_stay_with_the_original_page() {
+        for (event, trigger) in [
+            (Event::Paste("sample".into()), Key::V),
+            (Event::Paste("sample".into()), Key::Insert),
+            (Event::Copy, Key::C),
+            (Event::Copy, Key::Insert),
+            (Event::Cut, Key::X),
+            (Event::Cut, Key::Delete),
+        ] {
+            let mut state = PageInput::default();
+            let p = pos2(150., 100.);
+            let route = |state: &mut PageInput, dest, events, down| {
+                let mut raw = RawInput {
+                    events,
+                    ..Default::default()
+                };
+                let mut sent = Vec::new();
+                state.route_with_keys(
+                    &mut raw,
+                    dest,
+                    |id, e| sent.push((id, e)),
+                    |k| down && k == trigger,
+                );
+                (raw.events, sent)
+            };
+            let (_, first) = route(
+                &mut state,
+                Some(target(1)),
+                vec![press(p, true), press(p, false), event.clone()],
+                true,
+            );
+            let sent_command = |sent: &[(u64, BrowserInput)], id| {
+                sent.iter().any(|(owner, e)| {
+                    *owner == id
+                        && matches!(
+                            e,
+                            BrowserInput::Text(_) | BrowserInput::Key { down: true, .. }
+                        )
+                })
+            };
+            assert!(sent_command(&first, 1));
+            let (outer, _) = route(&mut state, None, vec![event.clone()], true);
+            assert!(outer.is_empty(), "{event:?} leaked to host for {trigger:?}");
+            let (_, switched) = route(
+                &mut state,
+                Some(target(2)),
+                vec![press(p, true), press(p, false), event.clone()],
+                true,
+            );
+            assert!(!sent_command(&switched, 2));
+            // The real Key up still arrives although egui-winit replaced every down.
+            let (_, fresh) = route(
+                &mut state,
+                Some(target(2)),
+                vec![release_key(trigger), event.clone()],
+                true,
+            );
+            assert!(sent_command(&fresh, 2));
+            route(
+                &mut state,
+                None,
+                vec![Event::WindowFocused(false), release_key(trigger)],
+                true,
+            );
+            let (outer, _) = route(
+                &mut state,
+                None,
+                vec![Event::WindowFocused(true), event.clone()],
+                true,
+            );
+            assert_eq!(outer, vec![Event::WindowFocused(true)]);
+            // A release to a different application must not swallow a new shortcut.
+            route(&mut state, None, vec![Event::WindowFocused(false)], true);
+            let (outer, _) = route(
+                &mut state,
+                None,
+                vec![Event::WindowFocused(true), event.clone()],
+                false,
+            );
+            assert_eq!(outer, vec![Event::WindowFocused(true), event]);
         }
     }
     #[test]

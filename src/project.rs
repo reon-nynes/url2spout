@@ -135,6 +135,15 @@ impl ProjectStore {
 
     pub fn import_legacy(path: &Path) -> Result<PreparedProject, String> {
         let bytes = fs::read(path).map_err(|e| e.to_string())?;
+        // Startup settings can fill missing fields from defaults. An explicit
+        // import will replace a live project, so require the legacy file shape.
+        #[derive(Deserialize)]
+        struct LegacyHeader {
+            #[serde(rename = "sources")]
+            _sources: Vec<serde::de::IgnoredAny>,
+        }
+        serde_json::from_slice::<LegacyHeader>(&bytes)
+            .map_err(|e| format!("Invalid import: expected a legacy sources array ({e})."))?;
         let legacy = Config::decode(&bytes)?;
         // The legacy application resolved relative paths against its process directory.
         let mut doc = ProjectDoc::new_unnamed()?;

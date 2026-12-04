@@ -1189,10 +1189,7 @@ impl App {
                             "启动时恢复上次运行的来源",
                         ),
                     );
-                    ui.checkbox(
-                        &mut self.session.doc.transparent,
-                        l.t("Force transparent page background", "强制网页背景透明"),
-                    );
+
                     ui.checkbox(
                         &mut self.config.energy_saving,
                         l.t("Disable preview to save resources", "关闭预览以节省资源"),
@@ -1203,8 +1200,19 @@ impl App {
                     ));
 
                     ui.separator();
-                    ui.strong(l.t("New-source defaults", "新来源默认值"));
-                    canvas(ui, &mut self.session.doc.defaults, l);
+                    if self.session.active {
+                        ui.checkbox(
+                            &mut self.session.doc.transparent,
+                            l.t("Force transparent page background", "强制网页背景透明"),
+                        );
+                        ui.strong(l.t("New-source defaults", "新来源默认值"));
+                        canvas(ui, &mut self.session.doc.defaults, l);
+                    } else {
+                        ui.label(l.t(
+                            "Create or open a project to change its output settings.",
+                            "新建或打开工程后，即可更改其输出设置。",
+                        ));
+                    }
                     ui.separator();
                     if ui
                         .button(l.t("Clear browser cache", "清除浏览器缓存"))
