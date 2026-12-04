@@ -108,17 +108,14 @@ impl RowIcons {
             Some(_) => (&self.pause, l.t("Pause output", "暂停输出")),
         };
         if show_actions {
-            paint_button(ui, &playback, icon, ui.visuals().text_color());
-            paint_button(
-                ui,
-                &delete,
-                &self.trash,
-                if delete.hovered() || delete.has_focus() {
-                    ui.visuals().error_fg_color
-                } else {
-                    ui.visuals().text_color()
-                },
-            );
+            let dark = ui.visuals().dark_mode;
+            paint_button(ui, &playback, icon, appearance::accent(dark));
+            let delete_color = if dark {
+                Color32::from_rgb(255, 147, 141)
+            } else {
+                Color32::from_rgb(169, 49, 52)
+            };
+            paint_button(ui, &delete, &self.trash, delete_color);
         }
         let delete_label = l.t("Delete source", "删除来源");
         playback.widget_info(|| {
@@ -147,15 +144,19 @@ impl RowIcons {
     }
 }
 
-fn paint_button(ui: &Ui, response: &Response, texture: &TextureHandle, color: Color32) {
-    let visuals = ui.style().interact(response);
-    ui.painter().rect(
-        response.rect,
-        4.,
-        visuals.bg_fill,
-        visuals.bg_stroke,
-        egui::StrokeKind::Inside,
-    );
+fn paint_button(ui: &Ui, response: &Response, texture: &TextureHandle, accent: Color32) {
+    let color = if response.is_pointer_button_down_on() || response.clicked() {
+        let towards = if ui.visuals().dark_mode {
+            Color32::WHITE
+        } else {
+            Color32::BLACK
+        };
+        accent.lerp_to_gamma(towards, 0.5)
+    } else if response.hovered() || response.has_focus() {
+        accent
+    } else {
+        appearance::muted(ui)
+    };
     ui.painter().image(
         texture.id(),
         Rect::from_center_size(response.rect.center(), Vec2::splat(17.)),
@@ -185,6 +186,63 @@ pub fn source_state(
 mod tests {
     use super::*;
     use egui::{pos2, vec2, Event, PointerButton, RawInput, Shape};
+
+    #[test]
+    fn icon_only_buttons_change_stroke_on_hover_and_press_in_both_themes() {
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            let ctx = egui::Context::default();
+            appearance::install(&ctx);
+            ctx.set_theme(theme);
+            let icons = RowIcons::new(&ctx);
+            let source = Source::new(1, "https://one.test", Default::default());
+            let frame = |events| {
+                let output = ctx.run(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(240., 100.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            icons.row(ui, Language::English, &source, None, true);
+                        });
+                    },
+                );
+                let mut strokes = Vec::new();
+                for shape in output.shapes {
+                    match shape.shape {
+                        Shape::Mesh(m)
+                            if m.texture_id == icons.play.id()
+                                || m.texture_id == icons.trash.id() =>
+                        {
+                            strokes.push(m.vertices[0].color);
+                        }
+                        Shape::Rect(r) => assert_ne!(r.rect.size(), Vec2::splat(28.)),
+                        _ => {}
+                    }
+                }
+                strokes
+            };
+            frame(Vec::new());
+            let idle = frame(vec![Event::PointerMoved(pos2(40., 34.))]);
+            assert_eq!(idle.len(), 2);
+            for (index, pos) in [pos2(182., 34.), pos2(212., 34.)].into_iter().enumerate() {
+                let hover = frame(vec![Event::PointerMoved(pos)]);
+                let button = |pressed| Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                let pressed = frame(vec![button(true)]);
+                assert_ne!(hover[index], idle[index]);
+                assert_ne!(pressed[index], hover[index]);
+                assert_ne!(pressed[index], idle[index]);
+                assert_eq!(pressed[1 - index], idle[1 - index]);
+                frame(vec![button(false)]);
+            }
+        }
+    }
 
     #[test]
     fn hovering_and_clicking_actions_on_an_unselected_row() {
