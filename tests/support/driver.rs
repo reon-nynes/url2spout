@@ -11,8 +11,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn wait(label: &str, mut check: impl FnMut() -> bool) -> Result<(), String> {
-    let until = Instant::now() + Duration::from_secs(8);
+fn wait(label: &str, check: impl FnMut() -> bool) -> Result<(), String> {
+    wait_for(Duration::from_secs(8), label, check)
+}
+
+fn wait_for_start(label: &str, check: impl FnMut() -> bool) -> Result<(), String> {
+    // Launching a sandboxed Chromium renderer can take longer than a live update.
+    wait_for(Duration::from_secs(45), label, check)
+}
+
+fn wait_for(timeout: Duration, label: &str, mut check: impl FnMut() -> bool) -> Result<(), String> {
+    let until = Instant::now() + timeout;
     while Instant::now() < until {
         if check() {
             return Ok(());
@@ -37,9 +46,10 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
     if kind == "Profile" && (api.clear_cache)() == 0 {
         return Err("Could not clear cache with zero sources".into());
     }
+    if kind == "LiveResize" { a.canvas.width=800; a.canvas.height=450; }
     runtime.start(&a, true)?;
     std::fs::write(profile.join("step"), "waiting for first paint").map_err(|e| e.to_string())?;
-    wait("first moving local frame", || api.snapshot(1).frames >= 3).map_err(|why| {
+    wait_for_start("first moving local frame", || api.snapshot(1).frames >= 3).map_err(|why| {
         let state = api.snapshot(1);
         format!(
             "{why} (path {}, frames {}, renderer {:?})",
@@ -48,6 +58,31 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
             state.error()
         )
     })?;
+    if kind == "LiveResize" {
+        let mark = |s| std::fs::write(profile.join(s), "1").map_err(|e| e.to_string());
+        let ack = |s| wait(s, || profile.join(s).exists());
+        mark("watch-live")?;
+        ack("live-attached")?;
+        (api.begin_resize)(1);
+        (api.offer_viewport)(1,500,450);
+        let frozen=api.snapshot(1).frames;
+        mark("live-hold")?;
+        ack("live-locked")?;
+        (api.end_resize)(1,500,450,1);
+        mark("live-ended")?;
+        ack("live-unlocking")?;
+        if api.snapshot(1).frames != frozen { return Err("Published under receiver lock".into()); }
+        mark("live-unlock")?;
+        ack("live-small")?;
+        runtime.set_paused(1,true);
+        (api.begin_resize)(1);
+        (api.offer_viewport)(1,800,450);
+        (api.end_resize)(1,500,450,0);
+        mark("live-paused")?;
+        ack("live-frozen")?;
+        runtime.set_paused(1,false);
+        ack("live-complete")?;
+    }
     if kind == "DeviceRecovery" {
         wait("device recreated", || {
             profile.join("device-recovered").exists()
@@ -65,7 +100,7 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         );
         b.name = a.name.clone();
         runtime.start(&b, true)?;
-        wait("second source", || api.snapshot(2).frames >= 3)?;
+        wait_for_start("second source", || api.snapshot(2).frames >= 3)?;
         if api.snapshot(1).name() == api.snapshot(2).name() {
             return Err("Duplicate active sender name".into());
         }
@@ -111,7 +146,7 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
             return Err("Navigation changed the duplicate sender registration".into());
         }
         runtime.start(&a, true)?;
-        wait("restored first sender", || api.snapshot(1).frames >= 3)?;
+        wait_for_start("restored first sender", || api.snapshot(1).frames >= 3)?;
         runtime.pause_all();
         let frozen = api.snapshot(1).frames;
         a.css = "html,body{background:lime!important} i,b,em,output{display:none}".into();
@@ -171,13 +206,13 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         })?;
         runtime.stop(1);
         runtime.start(&resized, true)?;
-        wait("sender name released after Stop", || {
+        wait_for_start("sender name released after Stop", || {
             api.snapshot(1).frames > 0 && api.snapshot(1).name() == a.name
         })?;
         runtime.stop(1);
         a.css.clear();
         runtime.start(&a, true)?;
-        wait("restarted output", || api.snapshot(1).frames > 0)?;
+        wait_for_start("restarted output", || api.snapshot(1).frames > 0)?;
     } else if kind == "Profile" || kind == "PersistedProfile" {
         let origin = std::env::var("URL2SPOUT_ORIGIN").unwrap();
         let mut b = Source::new(
