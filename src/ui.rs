@@ -1,6 +1,7 @@
 use crate::{
     appearance,
     config::Config,
+    history::{merge_replayed, Direction, History},
     language::Language,
     native::Api,
     runtime::Runtime,
@@ -46,9 +47,12 @@ struct App {
     hwnd: isize,
     file: PathBuf,
     writable: bool,
+    #[cfg(test)]
+    save_attempts: usize,
     runtime: Runtime,
     selected: Option<u64>,
-    draft: Option<Source>,
+    drafts: BTreeMap<u64, Source>,
+    history: History,
     adding: bool,
     new_address: String,
     settings: bool,
@@ -100,12 +104,15 @@ impl App {
             config,
             file,
             writable,
+            #[cfg(test)]
+            save_attempts: 0,
             runtime: Runtime {
                 api,
                 active: BTreeMap::new(),
             },
             selected: None,
-            draft: None,
+            drafts: BTreeMap::new(),
+            history: History::default(),
             adding: false,
             new_address: String::new(),
             settings: false,
@@ -150,6 +157,10 @@ impl App {
     }
     fn save(&mut self) {
         if self.writable {
+            #[cfg(test)]
+            {
+                self.save_attempts += 1;
+            }
             if let Err(e) = self.config.save(&self.file) {
                 self.notice = format!("Could not save settings: {e}");
             }
@@ -158,12 +169,11 @@ impl App {
     fn select(&mut self, id: Option<u64>) {
         self.transform = transform::Transform::default();
         self.selected = id;
-        self.draft = self
-            .config
-            .sources
-            .iter()
-            .find(|s| Some(s.id) == id)
-            .cloned();
+        if let Some(source) = self.config.sources.iter().find(|s| Some(s.id) == id) {
+            self.drafts
+                .entry(source.id)
+                .or_insert_with(|| source.clone());
+        }
         self.preview = None;
         self.last_preview = None;
         self.next_preview = Instant::now();
@@ -183,47 +193,72 @@ impl App {
         }
     }
     fn apply(&mut self) {
-        let Some(new) = self.draft.clone() else {
+        let Some(next) = self.selected.and_then(|id| self.drafts.get(&id)).cloned() else {
             return;
         };
-        let Some(old) = self.config.sources.iter_mut().find(|s| s.id == new.id) else {
-            return;
-        };
-        match self.runtime.apply(old, &new, self.config.transparent) {
-            Ok(()) => {
-                if old.canvas != new.canvas {
-                    self.transform = transform::Transform::default();
-                }
-                *old = new;
-                self.save();
-                self.last_preview = None;
-            }
-            Err(e) => self.notice = e,
+        let canvas_changed = self
+            .config
+            .sources
+            .iter()
+            .find(|s| s.id == next.id)
+            .is_some_and(|old| old.canvas != next.canvas);
+        match self.commit_source(next, true) {
+            Ok(()) if canvas_changed => self.transform = transform::Transform::default(),
+            Ok(()) => {}
+            Err(error) => self.notice = error,
         }
     }
     fn resize_from_preview(&mut self, id: u64, [width, height]: [u32; 2]) {
-        let Some(source) = self.config.sources.iter_mut().find(|s| s.id == id) else {
+        let Some(mut next) = self.config.sources.iter().find(|s| s.id == id).cloned() else {
             return;
         };
-        let mut resized = source.clone();
-        resized.canvas.width = width;
-        resized.canvas.height = height;
-        if let Err(error) = self
-            .runtime
-            .apply(source, &resized, self.config.transparent)
-        {
+        next.canvas.width = width;
+        next.canvas.height = height;
+        if let Err(error) = self.commit_source(next, true) {
             self.notice = error;
-            return;
         }
-        source.canvas = resized.canvas;
-        if let Some(draft) = self.draft.as_mut().filter(|s| s.id == id) {
-            draft.canvas.width = width;
-            draft.canvas.height = height;
+    }
+    fn commit_source(&mut self, next: Source, record: bool) -> Result<(), String> {
+        let current = self
+            .config
+            .sources
+            .iter_mut()
+            .find(|s| s.id == next.id)
+            .ok_or("The source no longer exists.")?;
+        if *current == next {
+            return Ok(());
         }
+        self.runtime
+            .apply(current, &next, self.config.transparent)?;
+        let before = std::mem::replace(current, next);
+        if let Some(draft) = self.drafts.get_mut(&before.id) {
+            merge_replayed(draft, &before, current);
+        }
+        let entry = record.then(|| (before, current.clone()));
         self.last_preview = None;
         self.preview = None;
         self.next_preview = Instant::now();
         self.save();
+        if let Some((before, after)) = entry {
+            self.history.record(before, after);
+        }
+        Ok(())
+    }
+    fn replay(&mut self, dir: Direction) -> Result<(), String> {
+        let entry = self.history.peek(dir).ok_or("No history entry.")?;
+        let next = match dir {
+            Direction::Undo => &entry.before,
+            Direction::Redo => &entry.after,
+        }
+        .clone();
+        let id = next.id;
+        if let Err(error) = self.commit_source(next, false) {
+            self.notice.clone_from(&error);
+            return Err(error);
+        }
+        self.history.advance(dir);
+        self.select(Some(id));
+        Ok(())
     }
     fn top(&mut self, ctx: &egui::Context) {
         let l = self.config.language;
@@ -309,7 +344,7 @@ impl App {
             });
     }
     fn inspector(&mut self, ctx: &egui::Context) {
-        if self.draft.is_none() {
+        if self.selected.is_none() {
             return;
         }
         let compact = ctx.screen_rect().width() < COMPACT_WIDTH;
@@ -363,8 +398,8 @@ impl App {
         });
         ui.separator();
         let changed = self
-            .draft
-            .as_ref()
+            .selected
+            .and_then(|id| self.drafts.get(&id))
             .is_some_and(|d| self.config.sources.iter().find(|s| s.id == d.id) != Some(d));
         egui::TopBottomPanel::bottom("apply-bar").show_inside(ui, |ui| {
             ui.add_space(5.);
@@ -384,7 +419,7 @@ impl App {
                 self.apply();
             }
         });
-        let Some(draft) = self.draft.as_mut() else {
+        let Some(draft) = self.selected.and_then(|id| self.drafts.get_mut(&id)) else {
             return;
         };
         egui::ScrollArea::vertical()
@@ -713,6 +748,8 @@ impl App {
                             self.delete_target = None;
                             self.runtime.stop(id);
                             self.config.sources.retain(|s| s.id != id);
+                            self.drafts.remove(&id);
+                            self.history.forget(id);
                             self.config.last_running.retain(|running| *running != id);
                             if self.selected == Some(id) {
                                 self.select(self.config.sources.first().map(|s| s.id));
@@ -969,4 +1006,208 @@ fn canvas(ui: &mut egui::Ui, c: &mut Canvas, l: Language) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use crate::{
+        history::Direction::{Redo, Undo},
+        native::test_backend::{Event, API, EVENTS},
+    };
+
+    fn fixture() -> (App, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut config = Config::default();
+        config.add("https://a.example", config.defaults);
+        config.add("https://b.example", config.defaults);
+        let mut app = App {
+            config,
+            file: dir.path().join("sources.json"),
+            writable: true,
+            runtime: Runtime {
+                api: &API,
+                active: BTreeMap::new(),
+            },
+            selected: None,
+            drafts: BTreeMap::new(),
+            history: History::default(),
+            adding: false,
+            new_address: String::new(),
+            settings: false,
+            properties: false,
+            delete_target: None,
+            row_icons: RowIcons::new(&ctx),
+            notice: String::new(),
+            tray: None,
+            hidden: false,
+            quitting: false,
+            transform: transform::Transform::default(),
+            preview: None,
+            last_preview: None,
+            next_preview: Instant::now(),
+            next_stats: Instant::now(),
+            metrics: None,
+            started: Instant::now(),
+            preview_reads: 0,
+            hwnd: 0,
+            save_attempts: 0,
+        };
+        EVENTS.with_borrow_mut(Vec::clear);
+        app.select(Some(1));
+        (app, dir)
+    }
+
+    #[test]
+    fn replay_apply_restores_url_and_css_with_one_save() {
+        let (mut app, _dir) = fixture();
+        let draft = app.drafts.get_mut(&app.selected.unwrap()).unwrap();
+        draft.address = "https://edited.example/path".into();
+        draft.css = "body { color: red }".into();
+        app.apply();
+
+        app.select(Some(2));
+        let saves = app.save_attempts;
+        app.replay(Undo).unwrap();
+        assert_eq!(app.selected, Some(1));
+        assert_eq!(app.save_attempts, saves + 1);
+        let saved = Config::load(&app.file).unwrap();
+        assert_eq!(saved.sources[0].address, "https://a.example");
+        assert_eq!(saved.sources[0].css, "");
+        assert!(app.replay(Undo).is_err());
+
+        app.replay(Redo).unwrap();
+        assert_eq!(app.save_attempts, saves + 2);
+        let saved = Config::load(&app.file).unwrap();
+        assert_eq!(saved.sources[0].address, "https://edited.example/path");
+        assert_eq!(saved.sources[0].css, "body { color: red }");
+    }
+
+    #[test]
+    fn replay_completed_resize_updates_runtime_and_saved_size() {
+        let (mut app, _dir) = fixture();
+        app.runtime.start(&app.config.sources[1], true).unwrap();
+        app.select(Some(2));
+        app.resize_from_preview(2, [1280, 720]);
+        app.resize_from_preview(2, [1280, 720]);
+        app.select(Some(1));
+
+        app.replay(Undo).unwrap();
+        assert_eq!(app.selected, Some(2));
+        assert_eq!(app.save_attempts, 2);
+        let saved = Config::load(&app.file).unwrap();
+        assert_eq!(saved.sources[1].canvas.width, 1920);
+        assert_eq!(saved.sources[1].canvas.height, 1080);
+        EVENTS.with_borrow(|events| {
+            assert_eq!(
+                events,
+                &[
+                    Event::Open(2),
+                    Event::Resize(2, 1280, 720),
+                    Event::Resize(2, 1920, 1080)
+                ]
+            );
+        });
+        assert!(app.replay(Undo).is_err());
+    }
+
+    #[test]
+    fn replay_rejected_when_local_file_is_missing_can_be_retried() {
+        let (mut app, dir) = fixture();
+        let file = dir.path().join("page.html");
+        std::fs::write(&file, "<p>Test</p>").unwrap();
+        app.config.sources[0].address = file.to_str().unwrap().into();
+        app.runtime.start(&app.config.sources[0], true).unwrap();
+        app.drafts.get_mut(&app.selected.unwrap()).unwrap().address =
+            "https://edited.example".into();
+        app.apply();
+        app.select(Some(2));
+        app.drafts.get_mut(&app.selected.unwrap()).unwrap().label = "B draft".into();
+        std::fs::remove_file(&file).unwrap();
+
+        let error = app.replay(Undo).unwrap_err();
+        assert!(error.contains("missing"));
+        assert_eq!(app.notice, error);
+        assert_eq!(app.selected, Some(2));
+        assert_eq!(
+            app.drafts.get(&app.selected.unwrap()).unwrap().label,
+            "B draft"
+        );
+        assert_eq!(app.save_attempts, 1);
+        assert_eq!(
+            Config::load(&app.file).unwrap().sources[0].address,
+            "https://edited.example"
+        );
+        EVENTS.with_borrow(|events| {
+            assert_eq!(events, &[Event::Open(1), Event::Close(1), Event::Open(1)]);
+        });
+
+        std::fs::write(&file, "<p>Test</p>").unwrap();
+        app.replay(Undo).unwrap();
+        assert_eq!(app.selected, Some(1));
+        assert_eq!(
+            Config::load(&app.file).unwrap().sources[0].address,
+            file.to_str().unwrap()
+        );
+    }
+
+    #[test]
+    fn replay_keeps_stopped_source_stopped() {
+        let (mut app, _dir) = fixture();
+        app.drafts.get_mut(&app.selected.unwrap()).unwrap().name = "Updated sender".into();
+        app.apply();
+
+        app.replay(Undo).unwrap();
+        assert_eq!(
+            Config::load(&app.file).unwrap().sources[0].name,
+            "a.example"
+        );
+        assert!(app.runtime.active.is_empty());
+        EVENTS.with_borrow(|events| assert!(events.is_empty()));
+    }
+
+    #[test]
+    fn replay_cross_source_refreshes_affected_fields_and_preserves_dirty_drafts() {
+        let (mut app, _dir) = fixture();
+        app.drafts.get_mut(&app.selected.unwrap()).unwrap().css = "body { color: red }".into();
+        app.apply();
+        let draft = app.drafts.get_mut(&app.selected.unwrap()).unwrap();
+        draft.css = "body { color: blue }".into();
+        draft.label = "A draft".into();
+
+        app.select(Some(2));
+        let draft = app.drafts.get_mut(&app.selected.unwrap()).unwrap();
+        draft.address = "https://b-draft.example".into();
+        draft.canvas.fps = 48;
+
+        app.replay(Undo).unwrap();
+        assert_eq!(app.selected, Some(1));
+        assert_eq!(app.drafts.get(&app.selected.unwrap()).unwrap().css, "");
+        assert_eq!(
+            app.drafts.get(&app.selected.unwrap()).unwrap().label,
+            "A draft"
+        );
+
+        app.select(Some(2));
+        assert_eq!(
+            app.drafts.get(&app.selected.unwrap()).unwrap().address,
+            "https://b-draft.example"
+        );
+        assert_eq!(
+            app.drafts.get(&app.selected.unwrap()).unwrap().canvas.fps,
+            48
+        );
+
+        app.replay(Redo).unwrap();
+        assert_eq!(app.selected, Some(1));
+        assert_eq!(
+            app.drafts.get(&app.selected.unwrap()).unwrap().css,
+            "body { color: red }"
+        );
+        assert_eq!(
+            app.drafts.get(&app.selected.unwrap()).unwrap().label,
+            "A draft"
+        );
+    }
 }

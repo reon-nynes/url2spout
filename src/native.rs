@@ -93,3 +93,56 @@ impl Api {
         ((self.preview)(id, w, h, bytes.as_mut_ptr()) != 0).then_some(bytes)
     }
 }
+
+#[cfg(test)]
+pub(crate) mod test_backend {
+    use super::{Api, Options, Stats};
+    use std::{cell::RefCell, ffi::c_char};
+
+    #[derive(Debug, PartialEq)]
+    pub(crate) enum Event {
+        Open(u64),
+        Close(u64),
+        Resize(u64, u32, u32),
+    }
+
+    thread_local! {
+        pub(crate) static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+    }
+
+    extern "C" fn open(id: u64, _: *const Options, _: *mut Stats) -> i32 {
+        EVENTS.with_borrow_mut(|events| events.push(Event::Open(id)));
+        1
+    }
+
+    extern "C" fn close(id: u64) {
+        EVENTS.with_borrow_mut(|events| events.push(Event::Close(id)));
+    }
+
+    extern "C" fn resize(id: u64, width: u32, height: u32, _: u32, _: f32) {
+        EVENTS.with_borrow_mut(|events| events.push(Event::Resize(id, width, height)));
+    }
+
+    pub(crate) static API: Api = Api {
+        open,
+        close,
+        resize,
+        pause: no_pause,
+        reload: no_reload,
+        style: no_style,
+        stats: no_stats,
+        preview: no_preview,
+        clear_cache: no_clear,
+    };
+
+    extern "C" fn no_pause(_: u64, _: i32) {}
+    extern "C" fn no_reload(_: u64) {}
+    extern "C" fn no_style(_: u64, _: *const c_char) {}
+    extern "C" fn no_stats(_: u64, _: *mut Stats) {}
+    extern "C" fn no_preview(_: u64, _: u32, _: u32, _: *mut u8) -> i32 {
+        0
+    }
+    extern "C" fn no_clear() -> i32 {
+        0
+    }
+}
