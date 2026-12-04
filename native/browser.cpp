@@ -399,6 +399,7 @@ void resize(uint64_t id, unsigned w, unsigned h, unsigned fps, float scale) {
       host->NotifyScreenInfoChanged();
       host->WasResized();
       host->Invalidate(PET_VIEW);
+      p->await_software_viewport();
     }
   });
 }
