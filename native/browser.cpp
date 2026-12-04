@@ -1,4 +1,5 @@
 #include "bridge.h"
+#include "cef_preview.h"
 #include "viewport_offers.h"
 
 #include "graphics.h"
@@ -36,6 +37,7 @@ template <typename F> auto on_ui(F fn) -> decltype(fn()) {
   return result.get();
 }
 ViewportOffers offers;
+LatestOffers<Api::Placement> placements;
 std::atomic<int> open_browsers{0};
 class Page final : public CefClient,
                    public CefRenderHandler,
@@ -57,6 +59,7 @@ public:
   bool retry_scheduled = false;
   uint64_t frames = 0;
   Graphics graphics;
+  PreviewSurface display;
   void start() {
     CefWindowInfo window;
     window.SetAsWindowless(nullptr);
@@ -201,6 +204,7 @@ public:
 #endif
     try {
       copy();
+      display.present(graphics.browser_frame());
       received = true;
       if (!paused)
         publish();
@@ -283,11 +287,13 @@ int open(uint64_t id, const Options *options, Stats *out) {
 }
 void stop(Page &p) {
   p.stopping = true;
+  p.display.detach();
   p.graphics.stop();
   if (p.browser)
     p.browser->GetHost()->CloseBrowser(true);
 }
 void close(uint64_t id) {
+  placements.take(id);
   offers.take(id);
   on_ui([=] {
     auto it = pages.find(id);
@@ -409,6 +415,38 @@ int preview(uint64_t id, unsigned w, unsigned h, uint8_t *out) {
     return 0;
   }
 }
+int place_preview(uint64_t id, intptr_t hwnd, Api::Placement placement) {
+  try {
+    return on_ui([=] {
+      auto p = pages.at(id);
+      return p->display.attach(hwnd, placement, p->graphics.capture_device(),
+                               p->received ? p->graphics.browser_frame()
+                                           : nullptr);
+    });
+  } catch (...) {
+    return 0;
+  }
+}
+int move_preview(uint64_t id, Api::Placement placement) {
+  if (!placements.put(id, placement))
+    return 1;
+  if (CefPostTask(TID_UI, new Action([id] {
+                    auto p = placements.take(id);
+                    auto it = pages.find(id);
+                    if (p && it != pages.end())
+                      it->second->display.place(*p);
+                  })))
+    return 1;
+  placements.take(id);
+  return 0;
+}
+void detach_preview(uint64_t id) {
+  placements.take(id);
+  on_ui([=] {
+    if (auto it = pages.find(id); it != pages.end())
+      it->second->display.detach();
+  });
+}
 class CacheDone final : public CefCompletionCallback {
 public:
   std::promise<void> promise;
@@ -439,9 +477,7 @@ extern const Api browser_api = {
     begin_resize,
     offer_viewport,
     end_resize,
-    [](uint64_t, intptr_t, Api::Placement) { return 0; },
-    [](uint64_t) {},
-    [](uint64_t, Api::Placement) { return 0; }};
+    place_preview, detach_preview, move_preview};
 void close_all_browsers() {
   on_ui([] {
     for (auto &item : pages)

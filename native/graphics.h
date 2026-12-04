@@ -20,6 +20,7 @@ class Graphics {
 public:
   explicit Graphics(const std::string &name);
   ID3D11Device *capture_device() const { return device.Get(); }
+  ID3D11Texture2D *browser_frame() const { return frame.Get(); }
   void capture(ID3D11Texture2D *source);
   void gpu(HANDLE handle, unsigned width, unsigned height);
   void pixels(const void *data, unsigned width, unsigned height);

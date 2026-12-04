@@ -1,12 +1,13 @@
 param(
     [ValidateSet('WebView2','CEF')][string]$Edition='WebView2',
-    [ValidateSet('GpuOverlay','PixelOverlay')][string]$FrameMode='GpuOverlay',
+    [ValidateSet('GpuOverlay','PixelOverlay','Fallback')][string]$FrameMode='GpuOverlay',
     [ValidateSet('1','1.25')][string]$PageScale='1',
     [switch]$BreakpointOnly,
     [switch]$InjectPreviewDelay,
     [string]$AppDir=(Join-Path (Split-Path $PSScriptRoot) ("dist-"+$Edition.ToLowerInvariant()))
 )
 $ErrorActionPreference='Stop'
+if($FrameMode -eq 'Fallback' -and $Edition -ne 'CEF'){throw 'Visible automatic fallback uses the CEF --disable-gpu switch'}
 $previous=@{}
 try {
     foreach($key in 'URL2SPOUT_TEST_APP','URL2SPOUT_FRAME_MODE','URL2SPOUT_TEST_PAGE_SCALE','URL2SPOUT_BREAKPOINT_ONLY','URL2SPOUT_TEST_PREVIEW_DELAY'){

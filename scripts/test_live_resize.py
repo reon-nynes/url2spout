@@ -220,7 +220,12 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
     ).resolve()
     env = dict(os.environ, URL2SPOUT_PROFILE=str(profile), URL2SPOUT_BENCHMARK="1")
     hwnd = None
-    proc = subprocess.Popen([app], env=env, cwd=app.parent)
+    mode = env.get("URL2SPOUT_FRAME_MODE", "GpuOverlay")
+    args = [app]
+    if mode == "Fallback":
+        assert engine == "cef"
+        args.append("--disable-gpu")
+    proc = subprocess.Popen(args, env=env, cwd=app.parent)
     probe = subprocess.Popen(
         [str(repo / "target/native/Release/receiver.exe"), name, "panel"], env=env
     )
@@ -292,6 +297,8 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
             i = 4 * (y * width + x)
             return int.from_bytes(bgra[i : i + 3], "big")
 
+        path = (profile / "metrics.tsv").read_text().splitlines()[-1].split()[3]
+        assert path == ("1" if mode == "GpuOverlay" else "2"), (mode, path)
         baseline_reads = reads()
         time.sleep(0.4)
         assert reads() == baseline_reads
@@ -504,6 +511,30 @@ for engine in sys.argv[1:] or ["cef", "webview2"]:
                         yh,
                     )
             chord(48)
+        # Restore the starting canvas via Undo before exercising focus loss.
+        if canvas()["width"] != 1000:
+            u.keybd_event(17, 0, 0, 0)
+            try:
+                key(90)
+            finally:
+                u.keybd_event(17, 0, 2, 0)
+        x0, y0, x, y = wait_purple()
+        wait(lambda: samples()[-1][:2] == (1000, 600))
+        # Minimize during a drag, then release while the app has lost focus.
+        # Restoration must show the committed layout and the committed sender dimensions.
+        frozen = samples()[-1]
+        mouse(hwnd, 0x200, x + 1, y + 1)
+        mouse(hwnd, 0x201, x + 1, y + 1)
+        mouse(hwnd, 0x200, x - 38, y + 20)
+        wait(lambda: screen_color(hwnd, (x + x0) // 2, (y + y0) // 2) == 0x26B952)
+        u.ShowWindow(hwnd, 6)
+        wait(lambda: u.IsIconic(hwnd) and u.GetForegroundWindow() != hwnd)
+        u.mouse_event(4, 0, 0, 0, 0)
+        u.ShowWindow(hwnd, 9)
+        u.SetForegroundWindow(hwnd)
+        wait_purple()
+        assert observed[-1][:2] == initial_css and canvas()["width"] == 1000
+        assert samples()[-1][:2] == frozen[:2]
         assert len({v[2] for v in observed}) == 1
         (profile / "panel-finished").touch()
         assert probe.wait(5) == 0
