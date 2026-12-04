@@ -17,9 +17,10 @@ class Handler(BaseHTTPRequestHandler):
             data, kind, cache = b"window.loaded=true", "text/javascript", "public, max-age=3600"
         elif self.path == "/navigation":
             # Animate away from the green sample so both receiver staging buffers update.
-            data = (b"<style>main{position:fixed;inset:0;background:lime}</style><main></main>"
-                    b"<output style='position:absolute;left:100px'></output><script>let n=0;"
-                    b"function tick(){document.querySelector('output').textContent=++n;"
+            data = (b"<style>main{position:fixed;inset:0;background:lime}"
+                    b"b{position:fixed;left:64px;top:0;width:16px;height:16px}</style><main></main><b></b>"
+                    b"<script>const marker=document.querySelector('b');"
+                    b"function tick(time=0){marker.style.background=Math.floor(time/100)%2?'red':'blue';"
                     b"requestAnimationFrame(tick)}tick()</script>")
             kind, cache = "text/html", "no-store"
         elif self.path == "/counter":

@@ -51,7 +51,7 @@ impl Runtime {
         if !self.active.contains_key(&old.id) {
             return Ok(());
         }
-        if old.name != new.name {
+        if old.name.trim() != new.name.trim() {
             let paused = self.active[&old.id].paused;
             self.stop(old.id);
             if let Err(error) = self.start(new, transparent) {
@@ -109,6 +109,7 @@ mod tests {
         let old = Source::new(1, "https://example.org/a", Canvas::default());
         let mut new = old.clone();
         new.address = "https://example.org/b".into();
+        new.name = format!("  {}  ", old.name);
         runtime.start(&old, true).unwrap();
         runtime.set_paused(1, true);
         runtime.apply(&old, &new, true).unwrap();

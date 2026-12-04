@@ -78,6 +78,7 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         })?;
         let mut edited = b.clone();
         edited.address = a.address.clone();
+        edited.name = format!("  {}  ", b.name);
         runtime.apply(&b, &edited, true)?;
         wait("receiver saw edited local overlay", || {
             profile.join("nav-edited").exists()
@@ -86,6 +87,26 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         wait("receiver saw original URL restored", || {
             profile.join("nav-restored").exists()
         })?;
+        runtime.set_paused(2, true);
+        let paused_frames = api.snapshot(2).frames;
+        for (old, new, request, ack) in [
+            (&b, &edited, "nav-pause-edit", "nav-paused-edited"),
+            (&edited, &b, "nav-pause-undo", "nav-paused-restored"),
+        ] {
+            runtime.apply(old, new, true)?;
+            std::fs::write(profile.join(request), "").map_err(|e| e.to_string())?;
+            wait("receiver still saw the frozen sender", || {
+                profile.join(ack).exists()
+            })?;
+            if api.snapshot(2).frames != paused_frames {
+                return Err("Published frames during a paused URL edit or undo".into());
+            }
+        }
+        runtime.set_paused(2, false);
+        wait(
+            "receiver saw fresh frames from the restored URL after Resume",
+            || profile.join("nav-resumed").exists(),
+        )?;
         if api.snapshot(2).name() != suffix {
             return Err("Navigation changed the duplicate sender registration".into());
         }

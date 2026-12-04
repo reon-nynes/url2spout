@@ -18,8 +18,12 @@ int main(int argc, char **argv) {
     const std::filesystem::path profile(std::getenv("URL2SPOUT_PROFILE"));
     std::vector<unsigned char> pixels(1920 * 1080 * 4);
     unsigned phase = 0;
-    const char *markers[] = {"nav-attached", "nav-edited", "nav-restored"};
-    auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(18);
+    const char *markers[] = {"nav-attached", "nav-edited", "nav-restored",
+                             "nav-paused-edited", "nav-paused-restored", "nav-resumed"};
+    const char *pause_requests[] = {"nav-pause-edit", "nav-pause-undo"};
+    std::chrono::steady_clock::time_point pause_observed{};
+    bool saw_resumed_red = false, saw_resumed_blue = false;
+    auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(25);
     while (std::chrono::steady_clock::now() < limit) {
       bool received = receiver.ReceiveImage(pixels.data(), 1920, 1080, false, false);
       bool updated = receiver.IsUpdated();
@@ -28,10 +32,32 @@ int main(int argc, char **argv) {
       if (received && !updated && std::string(receiver.GetSenderName()) == argv[1]) {
         auto *p = pixels.data() + 4 * (1920 * 4 + 4);
         bool red = phase == 1;
-        if (p[0] == 0 && p[1] == (red ? 0 : 255) &&
-            p[2] == (red ? 255 : 0) && p[3] == 255) {
+        bool expected_color = p[0] == 0 && p[1] == (red ? 0 : 255) &&
+                              p[2] == (red ? 255 : 0) && p[3] == 255;
+        bool advance = expected_color;
+        if (phase == 3 || phase == 4) {
+          advance = false;
+          if (std::filesystem::exists(profile / pause_requests[phase - 3])) {
+            const auto now = std::chrono::steady_clock::now();
+            if (pause_observed == std::chrono::steady_clock::time_point{}) {
+              pause_observed = now;
+            }
+            if (!expected_color)
+              return 11;
+            advance = now - pause_observed >= std::chrono::milliseconds(400);
+          }
+        } else if (phase == 5) {
+          const auto *motion = pixels.data() + 4 * (1920 * 4 + 68);
+          if (expected_color && motion[1] == 0 && motion[3] == 255) {
+            saw_resumed_red |= motion[0] == 0 && motion[2] == 255;
+            saw_resumed_blue |= motion[0] == 255 && motion[2] == 0;
+          }
+          advance = saw_resumed_red && saw_resumed_blue;
+        }
+        if (advance) {
           std::ofstream(profile / markers[phase]).put('1');
-          if (++phase == 3)
+          pause_observed = {};
+          if (++phase == 6)
             return 0;
         }
       }
