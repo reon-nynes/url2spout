@@ -29,22 +29,28 @@ impl HeldKey {
             Self::Clipboard(triggers) => triggers.iter().copied().any(down),
         }
     }
-    fn clipboard(event: &egui::Event, down: &impl Fn(egui::Key) -> bool) -> Option<Self> {
+    fn clipboard(
+        event: &egui::Event,
+        down: &impl Fn(egui::Key) -> bool,
+    ) -> Option<impl Iterator<Item = Self> + Clone> {
         use egui::Key::*;
-        let candidates: &'static [_] = match event {
+        let candidates: &'static [_; 3] = match event {
             egui::Event::Cut => &[X, Delete, Cut],
             egui::Event::Copy => &[C, Insert, Copy],
             egui::Event::Paste(_) => &[V, Insert, Paste],
             _ => return None,
         };
-        // A quick tap may already be up at the OS by the time this batch runs.
-        // In that case match its ordered key-up against the shortcut's aliases.
-        let triggers = candidates
+        // Multiple aliases may be down at once. Track each independently so
+        // releasing an unrelated held letter cannot release a held Insert.
+        let held = candidates.map(down);
+        let known = candidates
             .iter()
-            .find(|k| down(**k))
-            .map(std::slice::from_ref)
-            .unwrap_or(candidates);
-        Some(Self::Clipboard(triggers))
+            .zip(held)
+            .filter_map(|(key, down)| down.then_some(Self::Clipboard(std::slice::from_ref(key))));
+        // A quick tap may already be up by the time this batch runs. Keep one
+        // pending command until its ordered key-up identifies the trigger.
+        let unknown = (!held.contains(&true)).then_some(Self::Clipboard(candidates));
+        Some(known.chain(unknown))
     }
     fn owns_command(self, command: Self) -> bool {
         let Self::Clipboard(candidates) = command else {
@@ -264,12 +270,30 @@ impl PageInput {
                 }
                 continue;
             }
-            if let Some(command) = HeldKey::clipboard(&event, &still_down) {
-                if self.released.iter().any(|held| held.owns_command(command)) {
-                    continue;
-                }
-                if self.focused && !self.keys.iter().any(|held| held.owns_command(command)) {
-                    self.keys.push(command);
+            if self.focused || !self.released.is_empty() {
+                if let Some(commands) = HeldKey::clipboard(&event, &still_down) {
+                    let blocked = commands
+                        .clone()
+                        .any(|c| self.released.iter().any(|held| held.owns_command(c)));
+                    for command in commands {
+                        if !self
+                            .keys
+                            .iter()
+                            .chain(&self.released)
+                            .any(|held| held.owns_command(command))
+                        {
+                            if blocked {
+                                // An ambiguous repeat was suppressed. Keep every
+                                // newly observed trigger suppressed until its up.
+                                self.released.push(command);
+                            } else if self.focused {
+                                self.keys.push(command);
+                            }
+                        }
+                    }
+                    if blocked {
+                        continue;
+                    }
                 }
             }
             let Some(t) = target else {
@@ -1005,6 +1029,72 @@ mod tests {
             assert_eq!(outer, vec![Event::WindowFocused(true), event]);
         }
     }
+    #[test]
+    fn held_clipboard_aliases_release_independently_across_source_switch() {
+        let p = pos2(150., 100.);
+        for (event, letter, alternate, mods) in [
+            (
+                Event::Paste("x".into()),
+                Key::V,
+                Key::Insert,
+                Modifiers::SHIFT,
+            ),
+            (Event::Copy, Key::C, Key::Insert, Modifiers::CTRL),
+            (Event::Cut, Key::X, Key::Delete, Modifiers::SHIFT),
+        ] {
+            for modifiers in [mods, Modifiers::NONE] {
+                for (first, second) in [(letter, alternate), (alternate, letter)] {
+                    let mut state = PageInput::default();
+                    let mut route = |id, events, keys: &[Key]| {
+                        let mut raw = RawInput {
+                            events,
+                            modifiers,
+                            ..Default::default()
+                        };
+                        let mut sent = Vec::new();
+                        state.route_with_keys(
+                            &mut raw,
+                            Some(target(id)),
+                            |_, e| sent.push(e),
+                            |k| keys.contains(&k),
+                        );
+                        sent.into_iter().any(|e| {
+                            matches!(
+                                e,
+                                BrowserInput::Text(_) | BrowserInput::Key { down: true, .. }
+                            )
+                        })
+                    };
+                    // A letter was already down when the shortcut key joined it.
+                    let mut ordinary = key(letter);
+                    if let Event::Key { modifiers, .. } = &mut ordinary {
+                        *modifiers = Modifiers::NONE;
+                    }
+                    route(
+                        1,
+                        vec![press(p, true), press(p, false), ordinary],
+                        &[letter],
+                    );
+                    assert!(route(1, vec![event.clone()], &[letter, alternate]));
+                    route(1, vec![release_key(first)], &[second]);
+                    assert!(
+                        !route(
+                            2,
+                            vec![press(p, true), press(p, false), event.clone()],
+                            &[second]
+                        ),
+                        "{event:?} leaked with {second:?} still down after {first:?} went up"
+                    );
+                    route(2, vec![release_key(second)], &[]);
+                    assert!(
+                        route(2, vec![event.clone()], &[alternate]),
+                        "fresh shortcut lost"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn page_input_main_and_unavailable_target_leave_app_input_untouched() {
         let events = vec![press(pos2(10., 10.), true), key(Key::Z)];
