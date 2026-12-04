@@ -12,7 +12,8 @@ import struct
 import subprocess
 import sys
 import tempfile
-from threading import Thread
+from threading import Lock, Thread
+from uuid import uuid4
 import zlib
 
 from desktop_controls import (
@@ -73,36 +74,94 @@ def red_bounds(hwnd):
         return min(v[0] for v in rows), rows[0][1], max(v[2] for v in rows), rows[-1][1]
 
 
+class PageObserver:
+    def __init__(self):
+        self.records = []
+        self.lock = Lock()
+        self.session = self.token = self.reply = None
+        self.generation = 0
+
+    def new_document(self):
+        with self.lock:
+            self.session = uuid4().hex
+            self.generation += 1
+            return self.session
+
+    def report(self, record):
+        with self.lock:
+            if record["session"] != self.session:
+                # An old or overlapping page must never regain ownership by
+                # delivering a queued HTTP request after a newer document.
+                self.generation += 1
+                return ""
+            self.records.append(record)
+            if self.token and record.get("challenge") == self.token:
+                self.reply = (record["width"], record["height"])
+            return self.token or ""
+
+    def pin(self, session):
+        with self.lock:
+            assert self.session == session, "page changed before attaching receiver"
+            return self.generation
+
+    def _check(self, generation):
+        assert self.generation == generation, "page instance changed during observation"
+
+    def challenge(self, generation):
+        with self.lock:
+            self._check(generation)
+            self.token, self.reply = uuid4().hex, None
+            return self.token
+
+    def viewport(self, generation, token):
+        with self.lock:
+            self._check(generation)
+            assert token == self.token
+            return self.reply
+
+
 @contextmanager
 def observed_page():
     """Use the real page's computed style and viewport as independent witnesses."""
-    records = []
+    observer = PageObserver()
     page = (
         (repo / "tests/fixtures/dual-static.html").read_bytes()
         + b"""<script>
-    const session = crypto.randomUUID();
-    function report() {
-      const state = JSON.stringify({session, width:innerWidth, height:innerHeight,
+    const session = '__DOCUMENT_ID__';
+    async function report(challenge = '') {
+      const state = JSON.stringify({session, challenge, width:innerWidth, height:innerHeight,
         color:getComputedStyle(document.getElementById('tl')).backgroundColor});
-      fetch('/state', {method:'POST',body:state});
+      const response = await fetch('/state', {method:'POST',body:state,cache:'no-store'});
+      const next = await response.text();
+      setTimeout(() => report(next), 150);
     }
-    report(); onresize=report; setInterval(report, 300);
+    report();
     </script>"""
     )
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path != "/":
+                self.send_response(204)
+                self.end_headers()
+                return
+            document = page.replace(
+                b"__DOCUMENT_ID__", observer.new_document().encode()
+            )
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
-            self.wfile.write(page)
+            self.wfile.write(document)
 
         def do_POST(self):
-            records.append(
+            challenge = observer.report(
                 json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             )
-            self.send_response(204)
+            self.send_response(200)
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
+            self.wfile.write(challenge.encode())
 
         def log_message(self, *args):
             pass
@@ -111,16 +170,16 @@ def observed_page():
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            yield f"http://127.0.0.1:{server.server_port}/", records
+            yield f"http://127.0.0.1:{server.server_port}/", observer
         finally:
             server.shutdown()
             thread.join()
 
 
 @contextmanager
-def observed_sizes(receiver, sender, profile, records, engine):
+def observed_sizes(receiver, sender, profile, page, session, engine):
     """Match new page and Spout samples on one fixed receiver and page instance."""
-    same_page = records[-1]["session"]
+    generation = page.pin(session)
     with tempfile.TemporaryDirectory(dir=profile) as observer:
         folder = Path(observer)
         probe = subprocess.Popen(
@@ -131,7 +190,7 @@ def observed_sizes(receiver, sender, profile, records, engine):
         samples = folder / "panel-receiver.csv"
 
         def sizes(browser_width, stream_width, stream_height=1080, *, label=""):
-            mark, first = performance_counter(), len(records)
+            mark = performance_counter()
 
             def received():
                 assert probe.poll() is None, f"receiver exited {probe.returncode}"
@@ -145,15 +204,10 @@ def observed_sizes(receiver, sender, profile, records, engine):
                         )
 
             wait(received)
-            wait(
-                lambda: any(
-                    (r["session"], r["width"], r["height"])
-                    == (same_page, browser_width, 1080)
-                    for r in records[first:]
-                )
-            )
+            token = page.challenge(generation)
+            wait(lambda: page.viewport(generation, token) == (browser_width, 1080))
             print(
-                f"{engine} browser={browser_width}x1080 receiver={stream_width}x{stream_height} {label}".rstrip(),
+                f"{engine} browser={browser_width}x1080 receiver={stream_width}x{stream_height} challenge={token} {label}".rstrip(),
                 flush=True,
             )
 
@@ -169,7 +223,8 @@ def observed_sizes(receiver, sender, profile, records, engine):
                     probe.wait()
 
 
-def exercise(engine, profile, address, records):
+def exercise(engine, profile, address, page):
+    records = page.records
     sender = f"ToolsQA-{engine}-{os.getpid()}"
     app = repo / f"target/{engine}-verification/url2spout.exe"
     receiver = app.parent / "receiver.exe"
@@ -343,7 +398,9 @@ def exercise(engine, profile, address, records):
             mouse(hwnd, 0x202, left + 18, top + 26)
         check_clean()
         receiver_check()
-        with observed_sizes(receiver, sender, profile, records, engine) as sizes:
+        with observed_sizes(
+            receiver, sender, profile, page, initial_page, engine
+        ) as sizes:
             mouse(hwnd, 0x200, *start)
             mouse(hwnd, 0x201, *start)
             try:
@@ -470,7 +527,7 @@ def exercise(engine, profile, address, records):
             control(hwnd, zoom)
             wait(lambda: red_bounds(hwnd) == bounds)
             wait(lambda: records[-1]["session"] != previous_session)
-            page_state(red, before_open)
+            reopened = page_state(red, before_open)
             receiver_check()
             assert project.read_bytes() == original and copy.read_bytes() == saved_copy
         assert (
@@ -479,7 +536,7 @@ def exercise(engine, profile, address, records):
         )
         # Keep one independent receiver and one page instance across binding
         # changes. The page reports layout and Spout reports actual texture size.
-        with observed_sizes(receiver, sender, profile, records, engine) as sizes:
+        with observed_sizes(receiver, sender, profile, page, reopened, engine) as sizes:
             click("Browser output")
             apply_width(1600)
             sizes(1600, 1080)
@@ -566,9 +623,9 @@ if __name__ == "__main__":
             tempfile.TemporaryDirectory(
                 prefix="url2spout-tools-", ignore_cleanup_errors=True
             ) as tmp,
-            observed_page() as (address, records),
+            observed_page() as (address, page),
         ):
-            exercise(engine, Path(tmp), address, records)
+            exercise(engine, Path(tmp), address, page)
         from test_pointer_tools import exercise_pointer
 
         with tempfile.TemporaryDirectory(

@@ -19,23 +19,23 @@ PASS webview2 project save/as/open/new, read-only save failure, hidden tray quit
 PASS cef project save/as/open/new, read-only save failure, hidden tray quit/cancel, continuous frames, EN/ZH, narrow close, restart
 
 webview2 Main and Pointer
-webview2 browser=1920x1080 receiver=1008x976 stream corner release
-webview2 browser=1920x1080 receiver=1080x1080 stream corner Undo
-webview2 browser=1920x1080 receiver=1008x976 stream corner Redo
+webview2 browser=1920x1080 receiver=1008x976 challenge=59b81b73164e4e3b91542b6ffaec71f6 stream corner release
+webview2 browser=1920x1080 receiver=1080x1080 challenge=75d38bfcad6f479695594c7afbb07625 stream corner Undo
+webview2 browser=1920x1080 receiver=1008x976 challenge=9856f5fd724643feab4ce8d8ca30c483 stream corner Redo
 webview2 Browser output delivery=1 direct=0 thumbnail reads=1
 webview2 Stream output delivery=1 direct=0 thumbnail reads=2
-webview2 browser=1600x1080 receiver=1080x1080
-webview2 browser=1600x1080 receiver=1600x1080
-webview2 browser=1920x1080 receiver=1920x1080
-webview2 browser=1600x1080 receiver=1600x1080
-webview2 browser=1920x1080 receiver=1920x1080
-webview2 browser=1600x1080 receiver=1600x1080
-webview2 browser=1600x1080 receiver=1080x1080
-webview2 browser=1920x1080 receiver=1080x1080
-webview2 browser=1080x1080 receiver=1080x1080 compact browser adopts stream
-webview2 browser=1920x1080 receiver=1080x1080 compact sync Undo
-webview2 browser=1920x1080 receiver=1920x1080 compact stream adopts browser
-webview2 browser=1920x1080 receiver=1080x1080 compact sync Undo
+webview2 browser=1600x1080 receiver=1080x1080 challenge=484b951031534baf9c5daf8d5990a7a9
+webview2 browser=1600x1080 receiver=1600x1080 challenge=bcb45288bd7d4cd6abc770c94e647911
+webview2 browser=1920x1080 receiver=1920x1080 challenge=f68867fdc440492eb2071a0c32c5372b
+webview2 browser=1600x1080 receiver=1600x1080 challenge=ed81c9c6de68421a9a50a35f79221432
+webview2 browser=1920x1080 receiver=1920x1080 challenge=c93f83a5c7e041c2ba3681acf34026be
+webview2 browser=1600x1080 receiver=1600x1080 challenge=6875bd158de7488f9809cf24299024f4
+webview2 browser=1600x1080 receiver=1080x1080 challenge=6b7b556649bb4a43a5d72fccceda1d43
+webview2 browser=1920x1080 receiver=1080x1080 challenge=917a55509e9449ce9906e99bf489977c
+webview2 browser=1080x1080 receiver=1080x1080 challenge=82b39cf3bdbb4455bf0b07b4f452092e compact browser adopts stream
+webview2 browser=1920x1080 receiver=1080x1080 challenge=da39b22c833e4c91ae90bf1ae0adc54b compact sync Undo
+webview2 browser=1920x1080 receiver=1920x1080 challenge=8a738100cf064601a75926a7d00710be compact stream adopts browser
+webview2 browser=1920x1080 receiver=1080x1080 challenge=3e77d62bf7e34c289042ac1b021f7035 compact sync Undo
 PASS webview2: real Spout corners/alpha, 200% pan/zoom, stream resize, redo, discard, Save As, compact toolbar
 PASS webview2: CSS target 312,132, trusted click/drag/key/wheel, form undo, Unicode insertion, held input on switch/minimize, corner takeover, identical Spout pixels across tool switch
 
@@ -59,23 +59,23 @@ restart-redo 1122cc ('1920', '1080')
 PASS history navigation, persisted values and previews; (1640, 1232)
 
 cef Main and Pointer
-cef browser=1920x1080 receiver=1008x976 stream corner release
-cef browser=1920x1080 receiver=1080x1080 stream corner Undo
-cef browser=1920x1080 receiver=1008x976 stream corner Redo
+cef browser=1920x1080 receiver=1008x976 challenge=20f1e051ef214a3c97dffe9f2556843a stream corner release
+cef browser=1920x1080 receiver=1080x1080 challenge=84c78e02c08a48abbdc2079ae80eacc9 stream corner Undo
+cef browser=1920x1080 receiver=1008x976 challenge=96ff431cfa2c4aa2afc44e0c44b2268b stream corner Redo
 cef Browser output delivery=1 direct=0 thumbnail reads=1
 cef Stream output delivery=1 direct=0 thumbnail reads=2
-cef browser=1600x1080 receiver=1080x1080
-cef browser=1600x1080 receiver=1600x1080
-cef browser=1920x1080 receiver=1920x1080
-cef browser=1600x1080 receiver=1600x1080
-cef browser=1920x1080 receiver=1920x1080
-cef browser=1600x1080 receiver=1600x1080
-cef browser=1600x1080 receiver=1080x1080
-cef browser=1920x1080 receiver=1080x1080
-cef browser=1080x1080 receiver=1080x1080 compact browser adopts stream
-cef browser=1920x1080 receiver=1080x1080 compact sync Undo
-cef browser=1920x1080 receiver=1920x1080 compact stream adopts browser
-cef browser=1920x1080 receiver=1080x1080 compact sync Undo
+cef browser=1600x1080 receiver=1080x1080 challenge=e467674865324ffda63ae35e4ba146a1
+cef browser=1600x1080 receiver=1600x1080 challenge=8a5c9d80291546ddbeb3acb5b2360da0
+cef browser=1920x1080 receiver=1920x1080 challenge=9dfc04a425c04222845cb6f532e231e0
+cef browser=1600x1080 receiver=1600x1080 challenge=51539ec7a5884ccf8d2f62bd2d85d708
+cef browser=1920x1080 receiver=1920x1080 challenge=f56a1c45709043969a8aab0df87a3500
+cef browser=1600x1080 receiver=1600x1080 challenge=21b643e6656c4092a650f9348b7b0285
+cef browser=1600x1080 receiver=1080x1080 challenge=3097654643674464ab09fd58f06bf0ab
+cef browser=1920x1080 receiver=1080x1080 challenge=3a0d831ccdfa4b41abccf8fea89311f8
+cef browser=1080x1080 receiver=1080x1080 challenge=29f97fe1d5ac4d5fabc386b48f510fd8 compact browser adopts stream
+cef browser=1920x1080 receiver=1080x1080 challenge=3c3cc503aba84487b0e481867b9f5d59 compact sync Undo
+cef browser=1920x1080 receiver=1920x1080 challenge=f06805e570614a4cbcdbfcd43903c2ce compact stream adopts browser
+cef browser=1920x1080 receiver=1080x1080 challenge=1b62748d83e74126a4fc7d934ffcf38a compact sync Undo
 PASS cef: real Spout corners/alpha, 200% pan/zoom, stream resize, redo, discard, Save As, compact toolbar
 PASS cef: CSS target 312,132, trusted click/drag/key/wheel, form undo, Unicode insertion, held input on switch/minimize, corner takeover, identical Spout pixels across tool switch
 
@@ -128,3 +128,9 @@ Keyboard isolation tests with an injected focus change or pre-held key
 test_focus_leaving_mid_chord_releases_only_test_keys (__main__.KeyboardTests.test_focus_leaving_mid_chord_releases_only_test_keys) ... ok
 test_focus_leaving_mid_string_stops_the_next_character (__main__.KeyboardTests.test_focus_leaving_mid_string_stops_the_next_character) ... ok
 test_preheld_key_is_never_released_by_the_test (__main__.KeyboardTests.test_preheld_key_is_never_released_by_the_test) ... ok
+
+Page challenge regressions
+test_new_document_invalidates_even_a_matching_in_flight_reply (__main__.PageObserverTests.test_new_document_invalidates_even_a_matching_in_flight_reply) ... ok
+test_overlapping_report_rejected_even_if_original_later_answers (__main__.PageObserverTests.test_overlapping_report_rejected_even_if_original_later_answers) ... ok
+test_queued_match_and_previous_echo_cannot_answer_a_new_challenge (__main__.PageObserverTests.test_queued_match_and_previous_echo_cannot_answer_a_new_challenge) ... ok
+test_replacement_while_waiting_for_receiver_invalidates_next_challenge (__main__.PageObserverTests.test_replacement_while_waiting_for_receiver_invalidates_next_challenge) ... ok

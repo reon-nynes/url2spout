@@ -21,7 +21,7 @@ The [selected run output](output-tools-2026-12-04/desktop-results.txt) records b
 
 ### Page and receiver dimensions on both hosts
 
-Each row required a new size report from the same page instance and a new timestamped frame from the named Spout receiver. One receiver stayed connected throughout the stream-handle and history sequence. Another stayed connected throughout the two compact-toolbar syncs and their undos.
+For each row the test first waited for a timestamped frame of the expected size from the named Spout receiver. Only then did it issue a unique challenge to the page. The page read its viewport after receiving the challenge and echoed the token with its dimensions. A queued report or a previous token could not satisfy the check. The observer pinned the original fixture document before the size sequence. A new document request or a report from another instance invalidated the observation, even if the original page later answered. One receiver stayed connected throughout the stream-handle and history sequence. Another stayed connected throughout the two compact-toolbar syncs and their undos.
 
 | Completed action | Browser CSS viewport | Received Spout texture |
 | --- | --- | --- |
@@ -31,6 +31,8 @@ Each row required a new size report from the same page instance and a new timest
 | Compact Browser output → Sync to stream | 1080 × 1080 | 1080 × 1080 |
 | Undo, then compact Stream output → Sync to browser | 1920 × 1080 | 1920 × 1080 |
 | Undo either compact sync | 1920 × 1080 | 1080 × 1080 |
+
+Each host returned 15 distinct challenge responses across these size and history sequences. Four focused regressions exercised late reports, replay of an old token, a new document while waiting for the receiver, and overlapping document sessions. The first CEF challenge run stopped at the foreground guard before CSS interaction. Its separate full rerun passed Main and Pointer.
 
 The subscriber also checked the square frame and its four corner colors before release. Esc canceled a stream drag without changing the project bytes or save point.
 
@@ -70,6 +72,7 @@ cargo test --locked --all-targets
 cargo test --locked --all-targets --features verification
 ./scripts/stage.ps1 -Verification -Release
 python scripts/test_desktop_probe.py -v
+python scripts/test_page_observer.py -v
 python scripts/test_project_session.py webview2 cef
 python scripts/test_output_tools.py webview2 cef
 
