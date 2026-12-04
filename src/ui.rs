@@ -245,10 +245,16 @@ impl App {
             }
         }
     }
-    fn gesture(&mut self, id: u64, event: transform::Gesture) {
+    fn can_preview(&self, id: u64, minimized: bool) -> bool {
+        self.runtime.active.contains_key(&id)
+            && !self.config.energy_saving
+            && !self.hidden
+            && !minimized
+    }
+    fn gesture(&mut self, id: u64, event: transform::Gesture, minimized: bool) {
         use transform::Gesture::*;
         match event {
-            Begin if self.runtime.active.contains_key(&id) => {
+            Begin if self.can_preview(id, minimized) => {
                 if self.metrics.is_some() {
                     self.gesture_started = Some(Instant::now());
                     self.gesture_offers = 0;
@@ -256,7 +262,7 @@ impl App {
                 self.resize_owner = Some(id);
                 (self.runtime.api.begin_resize)(id);
             }
-            Update([w, h]) if self.resize_owner == Some(id) => {
+            Update([w, h]) if self.resize_owner == Some(id) && self.can_preview(id, minimized) => {
                 if self.gesture_started.is_some() {
                     self.gesture_offers += 1;
                 }
@@ -778,10 +784,8 @@ impl App {
                 let (rect, gestures) =
                     self.transform
                         .interact(ui, s.id, area, [s.canvas.width, s.canvas.height]);
-                let can_preview = active.is_some()
-                    && !self.config.energy_saving
-                    && !self.hidden
-                    && !ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+                let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+                let can_preview = self.can_preview(s.id, minimized);
                 let direct = if can_preview
                     && !self.history_modal(ctx)
                     && !ctx.memory(|m| m.any_popup_open())
@@ -889,7 +893,7 @@ impl App {
                 }
                 transform::paint(ui, area, rect);
                 for event in gestures {
-                    self.gesture(s.id, event);
+                    self.gesture(s.id, event, minimized);
                     ctx.request_repaint();
                 }
             });
@@ -1358,9 +1362,9 @@ mod history_tests {
         let (mut app, _dir) = fixture();
         app.runtime.start(&app.config.sources[1], true).unwrap();
         app.select(Some(2));
-        app.gesture(2, transform::Gesture::Begin);
-        app.gesture(2, transform::Gesture::Update([1280, 720]));
-        app.gesture(2, transform::Gesture::Commit([1280, 720]));
+        app.gesture(2, transform::Gesture::Begin, false);
+        app.gesture(2, transform::Gesture::Update([1280, 720]), false);
+        app.gesture(2, transform::Gesture::Commit([1280, 720]), false);
         app.resize_from_preview(2, [1280, 720]);
         app.select(Some(1));
 
@@ -1390,10 +1394,10 @@ mod history_tests {
         let (mut app, dir) = fixture();
         app.metrics = Some(std::fs::File::create(dir.path().join("metrics.tsv")).unwrap());
         app.runtime.start(&app.config.sources[1], true).unwrap();
-        app.gesture(2, transform::Gesture::Begin);
-        app.gesture(2, transform::Gesture::Update([900, 700]));
-        app.gesture(2, transform::Gesture::Update([901, 700]));
-        app.gesture(2, transform::Gesture::Commit([901, 700]));
+        app.gesture(2, transform::Gesture::Begin, false);
+        app.gesture(2, transform::Gesture::Update([900, 700]), false);
+        app.gesture(2, transform::Gesture::Update([901, 700]), false);
+        app.gesture(2, transform::Gesture::Commit([901, 700]), false);
         assert_eq!(app.gesture_offers, 2);
         assert!(app.gesture_duration_us.is_some());
     }
@@ -1402,11 +1406,11 @@ mod history_tests {
     fn canceled_and_rejected_gestures_release_the_owner_without_saving() {
         let (mut app, _dir) = fixture();
         app.runtime.start(&app.config.sources[0], true).unwrap();
-        app.gesture(1, transform::Gesture::Begin);
+        app.gesture(1, transform::Gesture::Begin, false);
         app.select(Some(2));
         app.select(Some(1));
-        app.gesture(1, transform::Gesture::Begin);
-        app.gesture(1, transform::Gesture::Commit([0, 0]));
+        app.gesture(1, transform::Gesture::Begin, false);
+        app.gesture(1, transform::Gesture::Commit([0, 0]), false);
         assert!(!app.notice.is_empty());
         assert_eq!(app.save_attempts, 0);
         assert!(app.history.peek(Undo).is_none());
@@ -1424,11 +1428,47 @@ mod history_tests {
         });
     }
     #[test]
+    fn hidden_preview_drag_only_resizes_on_commit() {
+        use transform::Gesture::*;
+        for paused in [false, true] {
+            let (mut app, _dir) = fixture();
+            app.config.energy_saving = true;
+            app.runtime.start(&app.config.sources[0], true).unwrap();
+            if paused {
+                app.runtime.set_paused(1, true);
+            }
+            EVENTS.with_borrow_mut(|events| events.clear());
+            for finish in [Cancel, Commit([500, 450])] {
+                app.gesture(1, Begin, false);
+                app.gesture(1, Update([540, 460]), false);
+                app.gesture(1, Update([500, 450]), false);
+                EVENTS.with_borrow(|events| assert!(events.is_empty()));
+                app.gesture(1, finish, false);
+                if matches!(finish, Cancel) {
+                    assert_eq!(app.save_attempts, 0);
+                    assert_eq!(app.config.sources[0].canvas.width, 1920);
+                    assert!(app.history.peek(Undo).is_none());
+                    EVENTS.with_borrow(|events| assert!(events.is_empty()));
+                }
+            }
+            assert_eq!(app.save_attempts, 1);
+            assert_eq!(
+                Config::load(&app.file).unwrap().sources[0].canvas.width,
+                500
+            );
+            assert_eq!(app.runtime.active[&1].paused, paused);
+            EVENTS.with_borrow(|events| assert_eq!(events, &[Event::Resize(1, 500, 450)]));
+            app.replay(Undo).unwrap();
+            assert!(app.history.peek(Undo).is_none());
+        }
+    }
+
+    #[test]
     fn stopped_gesture_only_saves_configuration() {
         let (mut app, _dir) = fixture();
-        app.gesture(1, transform::Gesture::Begin);
-        app.gesture(1, transform::Gesture::Update([500, 450]));
-        app.gesture(1, transform::Gesture::Commit([500, 450]));
+        app.gesture(1, transform::Gesture::Begin, false);
+        app.gesture(1, transform::Gesture::Update([500, 450]), false);
+        app.gesture(1, transform::Gesture::Commit([500, 450]), false);
         assert_eq!(app.save_attempts, 1);
         assert_eq!(
             Config::load(&app.file).unwrap().sources[0].canvas.width,
