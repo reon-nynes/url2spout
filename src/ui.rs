@@ -697,7 +697,7 @@ impl App {
                 let available = ui.available_size().max(Vec2::splat(1.));
                 let dims = Vec2::new(s.canvas.width as f32, s.canvas.height as f32);
                 let (area, _) = ui.allocate_exact_size(available, egui::Sense::hover());
-                let (rect, committed) =
+                let (rect, gestures) =
                     self.transform
                         .interact(ui, s.id, area, [s.canvas.width, s.canvas.height]);
                 let can_preview = active.is_some()
@@ -777,7 +777,7 @@ impl App {
                     );
                 }
                 transform::paint(ui, area, rect);
-                if let Some(size) = committed {
+                if let Some(transform::Gesture::Commit(size)) = gestures.last().copied() {
                     self.resize_from_preview(s.id, size);
                     ctx.request_repaint();
                 }
