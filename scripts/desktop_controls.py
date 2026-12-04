@@ -69,6 +69,34 @@ def key(hwnd, code, ctrl=False):
         u.keybd_event(17, 0, 2, 0)
 
 
+def press_keys(hwnd, *codes, hold=0, keyboard=u):
+    """Send a chord only to our foreground HWND, unwinding our own key-downs."""
+    pressed = []
+    try:
+        for code in codes:
+            if keyboard.GetForegroundWindow() != hwnd:
+                raise RuntimeError("test window lost keyboard focus")
+            if keyboard.GetAsyncKeyState(code) & 0x8000:
+                raise RuntimeError(f"virtual key {code} is already held")
+            keyboard.keybd_event(code, 0, 0, 0)
+            pressed.append(code)
+        if hold:
+            time.sleep(hold)
+    finally:
+        for code in reversed(pressed):
+            keyboard.keybd_event(code, 0, 2, 0)
+
+
+def type_text(hwnd, text, *, keyboard=u):
+    for char in text:
+        vk = keyboard.VkKeyScanW(ord(char))
+        if vk == -1:
+            raise ValueError(f"No virtual key for {char!r}")
+        modifiers = [k for bit, k in ((1, 16), (2, 17), (4, 18)) if (vk >> 8) & bit]
+        press_keys(hwnd, *modifiers, vk & 255, keyboard=keyboard)
+        time.sleep(0.018)
+
+
 def native_dialog(pid):
     windows = []
 

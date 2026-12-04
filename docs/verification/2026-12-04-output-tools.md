@@ -13,11 +13,26 @@ The [selected run output](output-tools-2026-12-04/desktop-results.txt) records b
 | Scenario | Observations and assertions |
 | --- | --- |
 | 1. Browser reflow and independent stream size | Browser corner drags crossed the responsive page's breakpoint, changed its reported viewport and turned its visible center green before release. A stream-only change kept a 1920 × 1080 CSS viewport while Spout received 1080 × 1080. The external receiver sampled red, green and blue corners, premultiplied half-alpha yellow and a fully transparent center. The static test then published 640 × 480 without a new browser capture. |
-| 2. Independent dimensions and both sync directions | The receiver remained at the committed size during a stream handle drag. Esc canceled a drag without changing project bytes or the save point. With the stream independently at 1080 × 1080, changing the browser to 1600 × 1080 left the receiver at 1080 × 1080. Manually making both 1600 × 1080 left them independent. Each sync button then linked them. After pan and zoom in Stream, a browser edit changed both the webpage and the same receiver to 1920 × 1080. The compact toolbar also copied unequal sizes in the correct direction. |
+| 2. Independent dimensions and both sync directions | With the stream at 1080 × 1080, changing the browser to 1600 × 1080 left the stream independent. Manually making both 1600 × 1080 still left them independent. After either sync button, a browser edit changed both to 1920 × 1080 even after stream-side pan and zoom. The measurements below also check release, Redo and compact sync with unequal starting sizes. |
 | 3. Page input and visible handles | At page scale 1.5, a 960 × 540 browser reported a 640 × 360 CSS viewport. At 200% preview zoom after panning, each page reported trusted pointer, drag, keyboard and wheel events. Form undo restored its text. The held keys and mouse buttons were released to the original source on switch and minimize. The page got no mouse-down from a visible handle drag. One undo returned to the saved geometry. The independent receiver compared every byte of the 640 × 480 stream across the Main-to-Pointer switch and then saw the button change color. The clipped-handle boundary also has a deterministic geometry test. |
 | 4. Quiet view persistence, dirty discard and Save As | Navigation alone left file bytes and write time unchanged. Clean quit needed no confirmation. Restart restored the same 200% zoom and on-screen mark. Applying CSS turned the browser's computed corner color and the 1080 × 1080 received corner cyan. After further zoom and pan, Don't Save followed by restart produced a new page instance with the original red style, original project bytes and the later local view. Saving to another directory copied that view. After fitting the copy, reopening each file reproduced its own zoom and physical marker bounds, with both files byte-for-byte unchanged. The project dialog test separately validated the rebased local HTML paths. |
 | 5. Redo, save point and equal-size relinking | Repeated zoom and pan between Undo and Redo preserved the pending stream resize. Undo back to the save point cleared the star and allowed direct quit. With both dimensions equal, a single Undo reverted each sync to Independent sizes, a Redo restored Sizes linked, and Undo returned to independent again. The same page instance and fixed-name receiver stayed connected throughout the size and history sequence. |
 | 6. Dirty live project and destructive transitions | A continuous receiver checked 1920 × 1080 dimensions and changing pixel values across cancellation of Save As, New, an invalid Open, access-denied Save, hiding to tray, and tray Quit followed by Cancel. The last path, project bytes, dirty flag and output survived. A confirmed switch cleared history. The suite checked both languages and keyboard focus and dismissal of the three-button prompt. |
+
+### Page and receiver dimensions on both hosts
+
+Each row required a new size report from the same page instance and a new timestamped frame from the named Spout receiver. One receiver stayed connected throughout the stream-handle and history sequence. Another stayed connected throughout the two compact-toolbar syncs and their undos.
+
+| Completed action | Browser CSS viewport | Received Spout texture |
+| --- | --- | --- |
+| Release the stream corner | 1920 × 1080 | 1008 × 976, matching the committed UI size |
+| Undo the stream resize | 1920 × 1080 | 1080 × 1080 |
+| Redo the same resize | 1920 × 1080 | 1008 × 976 |
+| Compact Browser output → Sync to stream | 1080 × 1080 | 1080 × 1080 |
+| Undo, then compact Stream output → Sync to browser | 1920 × 1080 | 1920 × 1080 |
+| Undo either compact sync | 1920 × 1080 | 1080 × 1080 |
+
+The subscriber also checked the square frame and its four corner colors before release. Esc canceled a stream drag without changing the project bytes or save point.
 
 ## Capture, preview and external receivers
 
@@ -54,6 +69,7 @@ Run the following in PowerShell 7 from the repository root on an unobstructed Wi
 cargo test --locked --all-targets
 cargo test --locked --all-targets --features verification
 ./scripts/stage.ps1 -Verification -Release
+python scripts/test_desktop_probe.py -v
 python scripts/test_project_session.py webview2 cef
 python scripts/test_output_tools.py webview2 cef
 
@@ -86,3 +102,5 @@ An initial thumbnail observation used the unsaved-project prompt. That prompt re
 One repeated desktop run saw the browser view and a dirty file after a rapid Undo and view-switch sequence. The test now waits for the save point and the selected side before reading the zoom. Another run stopped when the CEF window lost foreground ownership. The mouse guard prevented the click. The rerun launched the command-line receiver without a console window. These intermediate attempts are excluded from the passing observations.
 
 The first hidden-drag attempt read an optional preference before its deferred write, and a later attempt timed out before the initial desktop color appeared. The wait now accepts an absent preference as the default false value and checks foreground ownership before desktop sampling. Both final hidden-drag runs passed.
+
+The resize-history input driver checks its test HWND before every simulated key-down in text and shortcuts. Three tests with an injected keyboard changed focus midway through a string or chord, or held a key before the chord began. The driver sent no additional key-down after focus left, unwound its own modifier keys in reverse order, and left the pre-held key alone.

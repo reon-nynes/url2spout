@@ -19,6 +19,9 @@ PASS webview2 project save/as/open/new, read-only save failure, hidden tray quit
 PASS cef project save/as/open/new, read-only save failure, hidden tray quit/cancel, continuous frames, EN/ZH, narrow close, restart
 
 webview2 Main and Pointer
+webview2 browser=1920x1080 receiver=1008x976 stream corner release
+webview2 browser=1920x1080 receiver=1080x1080 stream corner Undo
+webview2 browser=1920x1080 receiver=1008x976 stream corner Redo
 webview2 Browser output delivery=1 direct=0 thumbnail reads=1
 webview2 Stream output delivery=1 direct=0 thumbnail reads=2
 webview2 browser=1600x1080 receiver=1080x1080
@@ -29,6 +32,10 @@ webview2 browser=1920x1080 receiver=1920x1080
 webview2 browser=1600x1080 receiver=1600x1080
 webview2 browser=1600x1080 receiver=1080x1080
 webview2 browser=1920x1080 receiver=1080x1080
+webview2 browser=1080x1080 receiver=1080x1080 compact browser adopts stream
+webview2 browser=1920x1080 receiver=1080x1080 compact sync Undo
+webview2 browser=1920x1080 receiver=1920x1080 compact stream adopts browser
+webview2 browser=1920x1080 receiver=1080x1080 compact sync Undo
 PASS webview2: real Spout corners/alpha, 200% pan/zoom, stream resize, redo, discard, Save As, compact toolbar
 PASS webview2: CSS target 312,132, trusted click/drag/key/wheel, form undo, Unicode insertion, held input on switch/minimize, corner takeover, identical Spout pixels across tool switch
 
@@ -52,6 +59,9 @@ restart-redo 1122cc ('1920', '1080')
 PASS history navigation, persisted values and previews; (1640, 1232)
 
 cef Main and Pointer
+cef browser=1920x1080 receiver=1008x976 stream corner release
+cef browser=1920x1080 receiver=1080x1080 stream corner Undo
+cef browser=1920x1080 receiver=1008x976 stream corner Redo
 cef Browser output delivery=1 direct=0 thumbnail reads=1
 cef Stream output delivery=1 direct=0 thumbnail reads=2
 cef browser=1600x1080 receiver=1080x1080
@@ -62,6 +72,10 @@ cef browser=1920x1080 receiver=1920x1080
 cef browser=1600x1080 receiver=1600x1080
 cef browser=1600x1080 receiver=1080x1080
 cef browser=1920x1080 receiver=1080x1080
+cef browser=1080x1080 receiver=1080x1080 compact browser adopts stream
+cef browser=1920x1080 receiver=1080x1080 compact sync Undo
+cef browser=1920x1080 receiver=1920x1080 compact stream adopts browser
+cef browser=1920x1080 receiver=1080x1080 compact sync Undo
 PASS cef: real Spout corners/alpha, 200% pan/zoom, stream resize, redo, discard, Save As, compact toolbar
 PASS cef: CSS target 312,132, trusted click/drag/key/wheel, form undo, Unicode insertion, held input on switch/minimize, corner takeover, identical Spout pixels across tool switch
 
@@ -109,3 +123,8 @@ PASS Portable-88028: 1920x1080 BGRA, premultiplied alpha, animation
 PASS url2spout-webview2-windows-x64.zip matches tested payload, extracted launch, Spout transparency and motion
 PASS Portable-88028: 1920x1080 BGRA, premultiplied alpha, animation
 PASS url2spout-cef-windows-x64.zip matches tested payload, extracted launch, Spout transparency and motion
+
+Keyboard isolation tests with an injected focus change or pre-held key
+test_focus_leaving_mid_chord_releases_only_test_keys (__main__.KeyboardTests.test_focus_leaving_mid_chord_releases_only_test_keys) ... ok
+test_focus_leaving_mid_string_stops_the_next_character (__main__.KeyboardTests.test_focus_leaving_mid_string_stops_the_next_character) ... ok
+test_preheld_key_is_never_released_by_the_test (__main__.KeyboardTests.test_preheld_key_is_never_released_by_the_test) ... ok

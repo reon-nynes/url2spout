@@ -19,11 +19,20 @@ from desktop_controls import (
     click_control,
     client_point,
     control,
+    elements,
     file_choice,
     key,
     repo,
 )
-from desktop_probe import capture, mouse, quit_app, u, wait, window_for
+from desktop_probe import (
+    capture,
+    mouse,
+    performance_counter,
+    quit_app,
+    u,
+    wait,
+    window_for,
+)
 from project_fixture import write_project
 
 
@@ -71,13 +80,13 @@ def observed_page():
     page = (
         (repo / "tests/fixtures/dual-static.html").read_bytes()
         + b"""<script>
-    const session = crypto.randomUUID(); let previous = '';
+    const session = crypto.randomUUID();
     function report() {
       const state = JSON.stringify({session, width:innerWidth, height:innerHeight,
         color:getComputedStyle(document.getElementById('tl')).backgroundColor});
-      if (state !== previous) { previous = state; fetch('/state', {method:'POST',body:state}); }
+      fetch('/state', {method:'POST',body:state});
     }
-    report(); setInterval(report, 100);
+    report(); onresize=report; setInterval(report, 300);
     </script>"""
     )
 
@@ -106,6 +115,58 @@ def observed_page():
         finally:
             server.shutdown()
             thread.join()
+
+
+@contextmanager
+def observed_sizes(receiver, sender, profile, records, engine):
+    """Match new page and Spout samples on one fixed receiver and page instance."""
+    same_page = records[-1]["session"]
+    with tempfile.TemporaryDirectory(dir=profile) as observer:
+        folder = Path(observer)
+        probe = subprocess.Popen(
+            [receiver, sender, "panel"],
+            env=dict(os.environ, URL2SPOUT_PROFILE=observer),
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        samples = folder / "panel-receiver.csv"
+
+        def sizes(browser_width, stream_width, stream_height=1080, *, label=""):
+            mark, first = performance_counter(), len(records)
+
+            def received():
+                assert probe.poll() is None, f"receiver exited {probe.returncode}"
+                if samples.exists():
+                    lines = samples.read_text().rpartition("\n")[0].splitlines()
+                    if lines:
+                        w, h, *_, timestamp = map(int, lines[-1].split(","))
+                        return timestamp >= mark and (w, h) == (
+                            stream_width,
+                            stream_height,
+                        )
+
+            wait(received)
+            wait(
+                lambda: any(
+                    (r["session"], r["width"], r["height"])
+                    == (same_page, browser_width, 1080)
+                    for r in records[first:]
+                )
+            )
+            print(
+                f"{engine} browser={browser_width}x1080 receiver={stream_width}x{stream_height} {label}".rstrip(),
+                flush=True,
+            )
+
+        try:
+            yield sizes
+        finally:
+            (folder / "panel-finished").touch()
+            try:
+                assert probe.wait(6) == 0
+            finally:
+                if probe.poll() is None:
+                    probe.kill()
+                    probe.wait()
 
 
 def exercise(engine, profile, address, records):
@@ -282,44 +343,56 @@ def exercise(engine, profile, address, records):
             mouse(hwnd, 0x202, left + 18, top + 26)
         check_clean()
         receiver_check()
-        mouse(hwnd, 0x200, *start)
-        mouse(hwnd, 0x201, *start)
-        try:
-            mouse(hwnd, 0x200, left + 18, top + 26)
+        with observed_sizes(receiver, sender, profile, records, engine) as sizes:
+            mouse(hwnd, 0x200, *start)
+            mouse(hwnd, 0x201, *start)
+            try:
+                mouse(hwnd, 0x200, left + 18, top + 26)
+                receiver_check()
+            finally:
+                mouse(hwnd, 0x202, left + 18, top + 26)
+            control(hwnd, project.name + " *")
+            match = next(
+                m
+                for e in elements(hwnd)
+                if (m := re.fullmatch(r"(\d+) × (\d+)\s+·\s+24 fps", e["name"]))
+            )
+            committed = tuple(map(int, match.groups()))
+            assert all(0 < n < 1080 for n in committed), committed
+            sizes(1920, *committed, label="stream corner release")
+            click("Undo")
+            check_clean()
+            sizes(1920, 1080, label="stream corner Undo")
             receiver_check()
-        finally:
-            mouse(hwnd, 0x202, left + 18, top + 26)
-        control(hwnd, project.name + " *")
-        click("Undo")
-        check_clean()
-        receiver_check()
 
-        # Make a redo entry, then navigate. Six 40-point wheel lines double
-        # the fitted scale. The local corner moves while the live frame holds.
-        left, top, right, bottom = wait(lambda: red_bounds(hwnd))
-        point = ((left + right) // 2, (top + bottom) // 2)
-        wheel(point, 6)
-        control(hwnd, "200%")
-        wait(lambda: pair() and abs(pair()["stream"]["zoom_over_fit"] - 2) < 0.001)
-        before_pan = pair()["stream"]
-        drag(point, (point[0] + 22, point[1] + 14))
-        wait(lambda: pair()["stream"] != before_pan)
-        pose = pair()["stream"]
-        assert (
-            pose["center_uv"] != [0.5, 0.5] and pair()["browser"]["zoom_over_fit"] == 1
-        )
-        receiver_check()
-        visible_before_restart = red_bounds(hwnd)
-        click("Browser output")
-        control(hwnd, "100%")
-        click("Redo")
-        control(hwnd, project.name + " *")
-        key(hwnd, 90, ctrl=True)
-        check_clean()
-        click("Stream output")
-        control(hwnd, "Stream dimensions")
-        control(hwnd, "200%")
-        check_clean()
+            # Make a redo entry, then navigate. Six 40-point wheel lines double
+            # the fitted scale. The local corner moves while the live frame holds.
+            left, top, right, bottom = wait(lambda: red_bounds(hwnd))
+            point = ((left + right) // 2, (top + bottom) // 2)
+            wheel(point, 6)
+            control(hwnd, "200%")
+            wait(lambda: pair() and abs(pair()["stream"]["zoom_over_fit"] - 2) < 0.001)
+            before_pan = pair()["stream"]
+            drag(point, (point[0] + 22, point[1] + 14))
+            wait(lambda: pair()["stream"] != before_pan)
+            pose = pair()["stream"]
+            assert (
+                pose["center_uv"] != [0.5, 0.5]
+                and pair()["browser"]["zoom_over_fit"] == 1
+            )
+            receiver_check()
+            visible_before_restart = red_bounds(hwnd)
+            click("Browser output")
+            control(hwnd, "100%")
+            click("Redo")
+            control(hwnd, project.name + " *")
+            sizes(1920, *committed, label="stream corner Redo")
+            key(hwnd, 90, ctrl=True)
+            check_clean()
+            click("Stream output")
+            control(hwnd, "Stream dimensions")
+            control(hwnd, "200%")
+            check_clean()
         # A clean project exits without a prompt, then restores the observation.
         quit_app(proc.pid)
         proc.wait(15)
@@ -389,12 +462,14 @@ def exercise(engine, profile, address, records):
             (copy, "100%", copy_bounds),
         ]:
             before_open = len(records)
+            previous_session = records[-1]["session"]
             click("Open project")
             file_choice(proc.pid, which)
             control(hwnd, which.name)
             click("Stream output")
             control(hwnd, zoom)
             wait(lambda: red_bounds(hwnd) == bounds)
+            wait(lambda: records[-1]["session"] != previous_session)
             page_state(red, before_open)
             receiver_check()
             assert project.read_bytes() == original and copy.read_bytes() == saved_copy
@@ -404,29 +479,7 @@ def exercise(engine, profile, address, records):
         )
         # Keep one independent receiver and one page instance across binding
         # changes. The page reports layout and Spout reports actual texture size.
-        probe = subprocess.Popen(
-            [receiver, sender, "panel"],
-            env=env,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        samples = profile / "panel-receiver.csv"
-        same_page = records[-1]["session"]
-
-        def sizes(browser, stream):
-            def latest():
-                if not samples.exists():
-                    return None
-                lines = samples.read_text().rpartition("\n")[0].splitlines()
-                return tuple(map(int, lines[-1].split(",")[:2])) if lines else None
-
-            wait(lambda: latest() == (stream, 1080))
-            wait(
-                lambda: (records[-1]["width"], records[-1]["height"]) == (browser, 1080)
-            )
-            assert probe.poll() is None and records[-1]["session"] == same_page
-            print(f"{engine} browser={browser}x1080 receiver={stream}x1080", flush=True)
-
-        try:
+        with observed_sizes(receiver, sender, profile, records, engine) as sizes:
             click("Browser output")
             apply_width(1600)
             sizes(1600, 1080)
@@ -470,28 +523,24 @@ def exercise(engine, profile, address, records):
             click("Undo")
             sizes(1920, 1080)
             control(hwnd, copy.name)
-        finally:
-            (profile / "panel-finished").touch()
-            try:
-                assert probe.wait(6) == 0
-            finally:
-                if probe.poll() is None:
-                    probe.kill()
-                    probe.wait()
-        # At minimum client width the compact Properties drawer stays closed.
-        dpi = u.GetDpiForWindow(hwnd) / 96
-        u.SetWindowPos(hwnd, None, 0, 0, round(840 * dpi), round(560 * dpi), 6)
-        click("Browser output")
-        click("Sync to stream")
-        control(hwnd, "Sizes linked")
-        control(hwnd, "1080 × 1080   ·   24 fps")
-        click("Undo")
-        click("Stream output")
-        click("Sync to browser")
-        control(hwnd, "Sizes linked")
-        control(hwnd, "1920 × 1080   ·   24 fps")
-        click("Undo")
-        control(hwnd, copy.name)
+            # At minimum client width the compact Properties drawer stays closed.
+            dpi = u.GetDpiForWindow(hwnd) / 96
+            u.SetWindowPos(hwnd, None, 0, 0, round(840 * dpi), round(560 * dpi), 6)
+            click("Browser output")
+            click("Sync to stream")
+            control(hwnd, "Sizes linked")
+            control(hwnd, "1080 × 1080   ·   24 fps")
+            sizes(1080, 1080, label="compact browser adopts stream")
+            click("Undo")
+            sizes(1920, 1080, label="compact sync Undo")
+            click("Stream output")
+            click("Sync to browser")
+            control(hwnd, "Sizes linked")
+            control(hwnd, "1920 × 1080   ·   24 fps")
+            sizes(1920, 1920, label="compact stream adopts browser")
+            click("Undo")
+            sizes(1920, 1080, label="compact sync Undo")
+            control(hwnd, copy.name)
         quit_app(proc.pid)
         proc.wait(15)
         print(

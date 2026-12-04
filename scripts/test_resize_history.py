@@ -10,42 +10,23 @@ import time
 from pathlib import Path
 from urllib.parse import urljoin
 from project_fixture import write_project
-from desktop_controls import click_control, client_point, control, elements
+from desktop_controls import (
+    click_control,
+    client_point,
+    control,
+    elements,
+    press_keys,
+    type_text,
+)
 from desktop_probe import capture, mouse, quit_app, u, wait, window_for
 
 repo = Path(__file__).resolve().parents[1]
 
 
-def key(code, down):
-    u.keybd_event(code, 0, 0 if down else 2, 0)
-
-
 def chord(code, shift=False):
-    assert u.GetForegroundWindow() == hwnd
-    key(17, True)
-    if shift:
-        key(16, True)
-    key(code, True)
-    time.sleep(0.05)
-    key(code, False)
-    if shift:
-        key(16, False)
-    key(17, False)
+    codes = (17, 16, code) if shift else (17, code)
+    press_keys(hwnd, *codes, hold=0.05)
     time.sleep(0.25)
-
-
-def type_text(t):
-    assert u.GetForegroundWindow() == hwnd
-    for c in t:
-        k = u.VkKeyScanW(ord(c))
-        assert k != -1
-        if (k >> 8) & 1:
-            key(16, True)
-        key(k & 255, True)
-        key(k & 255, False)
-        if (k >> 8) & 1:
-            key(16, False)
-        time.sleep(0.018)
 
 
 def click(x, y):
@@ -152,11 +133,11 @@ try:
     edit_below("URL or local file")
     chord(65)
     new = str(profile / "new.html")
-    type_text(new)
+    type_text(hwnd, new)
     click_control(hwnd, "Custom CSS")
     edit_below("Custom CSS")
     css = "main{background:#1122cc!important}"
-    type_text(css)
+    type_text(hwnd, css)
     click_control(hwnd, "Apply changes")
     snapshot("apply", 0, "1122cc")
     assert settings.read_bytes() == initial
