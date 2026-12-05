@@ -65,23 +65,14 @@ impl Icons {
             let link = matches!(key, "link" | "link-break");
             if link {
                 style.weak_bg_fill = egui::Color32::TRANSPARENT;
-                style.fg_stroke.color = ui.style().interact(&response).fg_stroke.color;
-                style.bg_stroke = egui::Stroke::new(
-                    if response.hovered() || response.has_focus() {
-                        2.0_f32
-                    } else {
-                        1.5_f32
-                    },
-                    if key == "link" {
-                        if dark {
-                            egui::Color32::from_rgb(125, 212, 150)
-                        } else {
-                            egui::Color32::from_rgb(47, 123, 70)
-                        }
-                    } else {
-                        red
-                    },
-                );
+                style.bg_stroke = egui::Stroke::NONE;
+                style.fg_stroke.color = if key == "link-break" {
+                    red
+                } else if dark {
+                    egui::Color32::from_rgb(125, 212, 150)
+                } else {
+                    egui::Color32::from_rgb(47, 123, 70)
+                };
             } else if key == "cursor-click" && selected {
                 style.weak_bg_fill = if dark {
                     egui::Color32::from_rgb(102, 62, 64)
@@ -102,9 +93,14 @@ impl Icons {
                 outline,
                 egui::StrokeKind::Inside,
             );
+            let icon_size = if link && response.has_focus() {
+                21.0
+            } else {
+                18.0
+            };
             ui.painter().image(
                 self.0[key].id(),
-                egui::Rect::from_center_size(rect.center(), Vec2::splat(18.)),
+                egui::Rect::from_center_size(rect.center(), Vec2::splat(icon_size)),
                 egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
                 style.fg_stroke.color,
             );
@@ -216,7 +212,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sync_color_is_in_the_outline_and_pointer_selection_has_a_red_fill() {
+    fn sync_color_is_on_the_glyph_only_and_pointer_selection_has_a_red_fill() {
         for dark in [false, true] {
             let ctx = egui::Context::default();
             ctx.set_visuals(if dark {
@@ -243,18 +239,29 @@ mod tests {
                     egui::Shape::Rect(r) if r.rect == rect => Some(r),
                     _ => None,
                 });
-                let r = background.unwrap();
+                let mesh = frame
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Mesh(m) if m.texture_id == icons.0[key].id() => Some(m),
+                        _ => None,
+                    })
+                    .unwrap();
                 if key == "cursor-click" {
-                    assert!(r.fill.r() > r.fill.g() && r.fill.r() > r.fill.b());
+                    let fill = background.unwrap().fill;
+                    assert!(fill.r() > fill.g() && fill.r() > fill.b());
                 } else {
-                    assert_eq!(r.fill.a(), 0);
-                    assert!(r.stroke.width > 0.);
-                    let c = r.stroke.color;
-                    assert_eq!(c.g() > c.r(), key == "link");
+                    assert!(background.is_none_or(|r| r.fill.a() == 0 && r.stroke.is_empty()));
+                    assert!(!mesh.vertices.is_empty());
+                    for v in &mesh.vertices {
+                        let c = v.color;
+                        if key == "link" {
+                            assert!(c.g() > c.r() && c.g() > c.b());
+                        } else {
+                            assert!(c.r() > c.g() && c.r() > c.b());
+                        }
+                    }
                 }
-                assert!(frame.shapes.iter().any(|s| matches!(
-                    &s.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == icons.0[key].id()
-                )));
             }
         }
     }

@@ -14,7 +14,7 @@ import tempfile
 import time
 
 from desktop_controls import click_control, client_point, control, elements, repo
-from desktop_probe import mouse, quit_app, screen_color, u, wait, window_for
+from desktop_probe import capture, mouse, quit_app, u, wait, window_for
 from project_fixture import write_project
 from test_output_tools import screenshot
 
@@ -177,29 +177,43 @@ def exercise(executable, locale):
                     hover(control(hwnd, first, "Text"))
                     time.sleep(0.25)
                     x, y = client_point(hwnd, sync)
-                    dx = round(sync["w"] * 0.36)
-                    dy = round(sync["h"] * 0.33)
+                    dx = round(sync["w"] * 0.41)
+                    dy = round(sync["h"] * 0.41)
+
+                    w, _, pixels = capture(hwnd)
 
                     def rgb(x, y):
-                        bgr = screen_color(hwnd, x, y)
-                        return tuple((bgr >> shift) & 255 for shift in (0, 8, 16))
+                        i = 4 * (y * w + x)
+                        return tuple(pixels[i : i + 3][::-1])
 
-                    # Clear of the outline, corner radius and centered icon.
-                    samples = [
-                        rgb(x + i * dx, y + j * dy)
-                        for i, j in [(-1, -1), (1, -1), (-1, 1), (1, 1)]
-                    ]
                     surface = rgb(x, round(y + sync["h"] / 2 + 4 * dpi))
                     image("sync-" + state)
-                    assert len(set(samples)) == 1, (state, samples)
-                    assert samples[0] == surface, (state, samples, surface)
-                    rim = [rgb(round(x - sync["w"] / 2) + i, y) for i in range(4)]
+                    # The button rim and padding must blend into the toolbar.
+                    for px in range(round(x - sync["w"] / 2), round(x + sync["w"] / 2)):
+                        for py in range(
+                            round(y - sync["h"] / 2), round(y + sync["h"] / 2)
+                        ):
+                            if abs(px - x) >= dx or abs(py - y) >= dy:
+                                assert (
+                                    max(
+                                        abs(a - b) for a, b in zip(rgb(px, py), surface)
+                                    )
+                                    <= 2
+                                ), (
+                                    state,
+                                    px,
+                                    py,
+                                    rgb(px, py),
+                                    surface,
+                                )
+                    expected = (47, 123, 70) if state == "linked" else (163, 55, 58)
                     assert any(
-                        (g > r + 20 if state == "linked" else r > g + 20)
-                        for r, g, _ in rim
-                    ), (state, rim)
+                        rgb(px, py) == expected
+                        for px in range(x - dx, x + dx)
+                        for py in range(y - dy, y + dy)
+                    ), (state, expected)
                     print(
-                        f"{locale} {state} sync fill {samples[0]}, toolbar {surface}",
+                        f"{locale} {state} sync glyph {expected}, toolbar {surface}",
                         flush=True,
                     )
                     return tuple(sync[k] for k in ("x", "y", "w", "h"))
