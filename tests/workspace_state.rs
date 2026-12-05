@@ -348,3 +348,35 @@ fn legacy_preferences_are_restored_even_when_legacy_sources_are_invalid() {
     assert!(!prefs.dark);
     assert!(prefs.language == Language::Chinese);
 }
+
+#[test]
+fn two_writers_preserve_independent_views_restart_lists_and_preferences() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = WorkspaceState::load(dir.path()).unwrap();
+    let mut b = WorkspaceState::load(dir.path()).unwrap();
+    let p = dir.path().join("a.url2spout");
+    let ka = WorkspaceKey::for_path(&p).unwrap();
+    let kb = WorkspaceKey::for_path(&dir.path().join("b.url2spout")).unwrap();
+    a.set_views(&ka, "A", pose_pair());
+    a.set_last_project(&p).unwrap();
+    a.set_last_running(&ka, vec!["A".into()]);
+    a.set_preferences(AppPreferences {
+        dark: false,
+        ..a.preferences()
+    });
+    b.set_views(&kb, "B", pose_pair());
+    b.set_last_running(&kb, vec!["B".into()]);
+    b.set_preferences(AppPreferences {
+        energy_saving: true,
+        ..b.preferences()
+    });
+    a.flush().unwrap();
+    b.flush().unwrap();
+    let disk = WorkspaceState::load(dir.path()).unwrap();
+    assert_eq!(disk.views(&ka, "A"), pose_pair());
+    assert_eq!(disk.views(&kb, "B"), pose_pair());
+    assert_eq!(disk.last_running(&ka), ["A"]);
+    assert_eq!(disk.last_running(&kb), ["B"]);
+    assert_eq!(disk.last_project(), Some(p.as_path()));
+    assert!(!disk.preferences().dark && disk.preferences().energy_saving);
+}

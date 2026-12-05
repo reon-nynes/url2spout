@@ -5,7 +5,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::ErrorKind,
     path::{Component, Path, PathBuf},
@@ -122,7 +122,7 @@ impl From<&Config> for AppPreferences {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct StoredSession {
     preferences: Option<AppPreferences>,
@@ -130,11 +130,13 @@ struct StoredSession {
     last_running: BTreeMap<PathBuf, Vec<String>>,
 }
 
-#[derive(Serialize)]
-struct SessionToWrite<'a> {
-    preferences: AppPreferences,
-    last_project: Option<&'a Path>,
-    last_running: BTreeMap<&'a Path, &'a Vec<String>>,
+fn read_session(file: &Path) -> Result<StoredSession, String> {
+    match read_optional(file)? {
+        Some(bytes) => {
+            serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))
+        }
+        None => Ok(StoredSession::default()),
+    }
 }
 
 type WorkspaceViews = BTreeMap<String, ViewPair>;
@@ -143,16 +145,20 @@ type ViewRecords = BTreeMap<WorkspaceKey, WorkspaceViews>;
 enum PendingViewUpdate {
     Set(WorkspaceKey, String, ViewPair),
     Copy(WorkspaceKey, WorkspaceKey),
+    Replace(WorkspaceKey, WorkspaceViews),
 }
 
 pub struct WorkspaceState {
     profile: PathBuf,
     views: ViewRecords,
-    pending_view_updates: Option<Vec<PendingViewUpdate>>,
+    pending_view_updates: Vec<PendingViewUpdate>,
+    reload_views: bool,
+    saved_preferences: AppPreferences,
+    changed_running: BTreeSet<WorkspaceKey>,
+    recent_changed: bool,
     preferences: AppPreferences,
     last_project: Option<PathBuf>,
     last_running: BTreeMap<WorkspaceKey, Vec<String>>,
-    views_changed: bool,
     session_changed: bool,
     next_flush: Option<Instant>,
 }
@@ -160,21 +166,12 @@ pub struct WorkspaceState {
 impl WorkspaceState {
     pub fn load(profile: &Path) -> Result<Self, String> {
         let profile = std::path::absolute(profile).map_err(|error| error.to_string())?;
-        let (views, pending_view_updates, next_flush) = match read_views(&profile.join(VIEWS_FILE))
-        {
-            Ok(views) => (views, None, None),
-            Err(_) => (
-                BTreeMap::new(),
-                Some(Vec::new()),
-                Some(Instant::now() + FLUSH_DELAY),
-            ),
+        let (views, reload_views, next_flush) = match read_views(&profile.join(VIEWS_FILE)) {
+            Ok(views) => (views, false, None),
+            Err(_) => (BTreeMap::new(), true, Some(Instant::now() + FLUSH_DELAY)),
         };
         let session_file = profile.join(SESSION_FILE);
-        let session: StoredSession = match read_optional(&session_file)? {
-            Some(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|error| format!("{}: {error}", session_file.display()))?,
-            None => StoredSession::default(),
-        };
+        let session = read_session(&session_file)?;
         let preferences = session.preferences.unwrap_or_else(|| {
             fs::read(profile.join("sources.json"))
                 .ok()
@@ -184,7 +181,11 @@ impl WorkspaceState {
         Ok(Self {
             profile,
             views,
-            pending_view_updates,
+            pending_view_updates: Vec::new(),
+            reload_views,
+            saved_preferences: preferences,
+            changed_running: BTreeSet::new(),
+            recent_changed: false,
             preferences,
             last_project: session.last_project,
             last_running: session
@@ -192,7 +193,6 @@ impl WorkspaceState {
                 .into_iter()
                 .map(|(path, keys)| (WorkspaceKey(WorkspaceIdentity::Named(path)), keys))
                 .collect(),
-            views_changed: false,
             session_changed: false,
             next_flush,
         })
@@ -211,7 +211,9 @@ impl WorkspaceState {
             browser: valid_pose(pair.browser),
             stream: valid_pose(pair.stream),
         };
-        if let Some(updates) = &mut self.pending_view_updates {
+        if key.named_path().is_some() && (self.reload_views || self.views(key, source_key) != pair)
+        {
+            let updates = &mut self.pending_view_updates;
             // Keep the explicit edit since the original pose is unavailable.
             match updates.last_mut() {
                 Some(PendingViewUpdate::Set(last_key, last_source, last_pair))
@@ -238,7 +240,6 @@ impl WorkspaceState {
             .or_default()
             .insert(source_key.to_owned(), pair);
         if key.named_path().is_some() {
-            self.views_changed = true;
             self.schedule_flush();
         }
     }
@@ -264,6 +265,7 @@ impl WorkspaceState {
         let path = std::path::absolute(path).map_err(|error| error.to_string())?;
         if self.last_project() != Some(&path) {
             self.last_project = Some(path);
+            self.recent_changed = true;
             self.session_changed = true;
             self.schedule_flush();
         }
@@ -286,6 +288,7 @@ impl WorkspaceState {
             self.last_running.insert(key.clone(), source_keys);
         }
         if key.named_path().is_some() {
+            self.changed_running.insert(key.clone());
             self.session_changed = true;
             self.schedule_flush();
         }
@@ -296,8 +299,17 @@ impl WorkspaceState {
         if from == to {
             return;
         }
-        if let Some(updates) = &mut self.pending_view_updates {
-            updates.push(PendingViewUpdate::Copy(from.clone(), to.clone()));
+        if to.named_path().is_some() {
+            self.pending_view_updates
+                .push(if from.named_path().is_some() {
+                    PendingViewUpdate::Copy(from.clone(), to.clone())
+                } else {
+                    PendingViewUpdate::Replace(
+                        to.clone(),
+                        self.views.get(from).cloned().unwrap_or_default(),
+                    )
+                });
+            self.schedule_flush();
         }
         self.copy_views(from, to);
         self.set_last_running(to, self.last_running(from).to_vec());
@@ -315,7 +327,6 @@ impl WorkspaceState {
                 }
             }
             if to.named_path().is_some() {
-                self.views_changed = true;
                 self.schedule_flush();
             }
         }
@@ -328,16 +339,14 @@ impl WorkspaceState {
     }
 
     pub fn flush(&mut self) -> Result<(), String> {
+        if !self.session_changed && self.pending_view_updates.is_empty() && !self.reload_views {
+            return Ok(());
+        }
+        let _lock = crate::config::write_lock(&self.profile.join("workspace.lock"))
+            .inspect_err(|_| self.schedule_flush())?;
         let views = self.flush_views();
         let session = if self.session_changed {
-            write_state(
-                &self.profile.join(SESSION_FILE),
-                &SessionToWrite {
-                    preferences: self.preferences,
-                    last_project: self.last_project(),
-                    last_running: named_records(&self.last_running),
-                },
-            )
+            self.flush_session()
         } else {
             Ok(())
         };
@@ -356,23 +365,73 @@ impl WorkspaceState {
         }
     }
 
-    fn flush_views(&mut self) -> Result<(), String> {
-        let file = self.profile.join(VIEWS_FILE);
-        if self.pending_view_updates.is_some() {
-            self.views = read_views(&file)?;
-            for update in self.pending_view_updates.take().unwrap_or_default() {
-                match update {
-                    PendingViewUpdate::Set(key, source, pair) => {
-                        self.store_views(&key, &source, pair);
-                    }
-                    PendingViewUpdate::Copy(from, to) => self.copy_views(&from, &to),
+    fn flush_session(&mut self) -> Result<(), String> {
+        let file = self.profile.join(SESSION_FILE);
+        let mut disk = read_session(&file)?;
+        let prefs = disk.preferences.get_or_insert(self.saved_preferences);
+        if self.preferences.autostart != self.saved_preferences.autostart {
+            prefs.autostart = self.preferences.autostart;
+        }
+        if self.preferences.dark != self.saved_preferences.dark {
+            prefs.dark = self.preferences.dark;
+        }
+        if self.preferences.energy_saving != self.saved_preferences.energy_saving {
+            prefs.energy_saving = self.preferences.energy_saving;
+        }
+        if self.preferences.language != self.saved_preferences.language {
+            prefs.language = self.preferences.language;
+        }
+        if self.recent_changed {
+            disk.last_project.clone_from(&self.last_project);
+        }
+        for key in &self.changed_running {
+            if let Some(path) = key.named_path() {
+                if let Some(value) = self.last_running.get(key) {
+                    disk.last_running.insert(path.into(), value.clone());
+                } else {
+                    disk.last_running.remove(path);
                 }
             }
         }
-        if self.views_changed {
-            write_state(&file, &named_records(&self.views))?;
-            self.views_changed = false;
+        write_state(&file, &disk)?;
+        self.saved_preferences = self.preferences;
+        self.changed_running.clear();
+        self.recent_changed = false;
+        Ok(())
+    }
+
+    fn flush_views(&mut self) -> Result<(), String> {
+        if !self.reload_views && self.pending_view_updates.is_empty() {
+            return Ok(());
         }
+        let file = self.profile.join(VIEWS_FILE);
+        let mut disk = read_views(&file)?;
+        for update in &self.pending_view_updates {
+            match update {
+                PendingViewUpdate::Set(key, source, pair) => {
+                    disk.entry(key.clone())
+                        .or_default()
+                        .insert(source.clone(), *pair);
+                }
+                PendingViewUpdate::Copy(from, to) => {
+                    if let Some(values) = disk.get(from).cloned() {
+                        disk.insert(to.clone(), values);
+                    } else {
+                        disk.remove(to);
+                    }
+                }
+                PendingViewUpdate::Replace(key, values) => {
+                    disk.insert(key.clone(), values.clone());
+                }
+            }
+        }
+        if !self.pending_view_updates.is_empty() {
+            write_state(&file, &named_records(&disk))?;
+        }
+        self.views.retain(|key, _| key.named_path().is_none());
+        self.views.append(&mut disk);
+        self.reload_views = false;
+        self.pending_view_updates.clear();
         Ok(())
     }
 

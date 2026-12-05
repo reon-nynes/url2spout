@@ -133,6 +133,7 @@ fn take_history_commands(ctx: &egui::Context, modal: bool, drag: bool) -> Vec<Di
 }
 
 struct App {
+    cache_job: Option<std::thread::JoinHandle<bool>>,
     config: AppPreferences,
     session: ProjectSession,
     workspace: Option<WorkspaceState>,
@@ -205,6 +206,7 @@ impl App {
         let metrics = std::env::var_os("URL2SPOUT_BENCHMARK")
             .and_then(|_| std::fs::File::create(file.with_file_name("metrics.tsv")).ok());
         let mut app = Self {
+            cache_job: None,
             hwnd,
             metrics,
             started: Instant::now(),
@@ -1285,6 +1287,7 @@ impl App {
                     })
                     && (direct || self.preview.is_some()))
                 .then(|| page_input::InputTarget {
+                    pixels_per_point: ctx.pixels_per_point(),
                     id: s.id,
                     page: rect,
                     clip: area.intersect(ui.clip_rect()),
@@ -1545,18 +1548,19 @@ impl App {
         }
         ui.separator();
         if ui
-            .button(l.t("Clear browser cache", "清除浏览器缓存"))
+            .add_enabled(
+                self.cache_job.is_none(),
+                egui::Button::new(l.t("Clear browser cache", "清除浏览器缓存")),
+            )
             .action_hint(l.t(
                 "Clear cached browser resources for this edition.",
                 "清除此版本的浏览器资源缓存。",
             ))
             .clicked()
         {
-            self.notice = if (self.runtime.api.clear_cache)() != 0 {
-                "Browser cache cleared.".into()
-            } else {
-                "Cache clearing timed out.".into()
-            };
+            let clear = self.runtime.api.clear_cache;
+            self.begin_cache_clear(move || clear() != 0);
+            ctx.request_repaint();
         }
         self.import_button(ui, ctx);
         if ui
@@ -1568,8 +1572,51 @@ impl App {
         }
     }
 
+    fn begin_cache_clear(&mut self, work: impl FnOnce() -> bool + Send + 'static) {
+        if self.cache_job.is_none() {
+            match std::thread::Builder::new()
+                .name("browser-cache".into())
+                .spawn(work)
+            {
+                Ok(job) => {
+                    self.cache_job = Some(job);
+                    self.notice = self
+                        .config
+                        .language
+                        .t("Clearing browser cache…", "正在清除浏览器缓存…")
+                        .into();
+                }
+                Err(e) => self.notice = e.to_string(),
+            }
+        }
+    }
+    fn poll_cache_clear(&mut self, ctx: &egui::Context) {
+        if let Some(job) = &self.cache_job {
+            if job.is_finished() {
+                let ok = self.cache_job.take().unwrap().join().unwrap_or(false);
+                self.notice = if ok {
+                    "Browser cache cleared."
+                } else {
+                    "Could not clear browser cache."
+                }
+                .into();
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+    }
+
     fn quit(&mut self, ctx: &egui::Context) {
         self.request_action(PendingAction::Quit, ctx);
+    }
+}
+// Both native hosts outlive the UI call. Finish the worker before returning to
+// the host so it cannot call a browser that is shutting down.
+impl Drop for App {
+    fn drop(&mut self) {
+        if let Some(job) = self.cache_job.take() {
+            let _ = job.join();
+        }
     }
 }
 impl eframe::App for App {
@@ -1651,6 +1698,7 @@ impl eframe::App for App {
                 (self.runtime.api.detach_preview)(id);
             }
         }
+        self.poll_cache_clear(ctx);
         self.check_workspace_flush(ctx);
         if self.hidden {
             self.release_input();
@@ -2152,11 +2200,36 @@ mod history_tests {
             gesture_started: None,
             gesture_duration_us: None,
             gesture_offers: 0,
+            cache_job: None,
             hwnd: 0,
         };
         EVENTS.with_borrow_mut(Vec::clear);
         app.select(Some(1));
         (app, dir)
+    }
+
+    #[test]
+    fn cache_clear_leaves_pause_and_stop_responsive() {
+        use std::sync::mpsc;
+        let (mut app, _dir) = fixture();
+        app.change_playback(1, Playback::Playing);
+        let (release, pending) = mpsc::channel();
+        app.begin_cache_clear(move || pending.recv_timeout(Duration::from_secs(2)).is_ok());
+        app.change_playback(1, Playback::Paused);
+        assert_eq!(app.playback(1), Playback::Paused);
+        app.change_playback(1, Playback::Stopped);
+        assert_eq!(app.playback(1), Playback::Stopped);
+        app.begin_cache_clear(|| panic!("started a second cache job"));
+        release
+            .send(())
+            .expect("cache clear waited on the UI thread");
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.cache_job.is_some() && Instant::now() < deadline {
+            app.poll_cache_clear(&ctx);
+            std::thread::yield_now();
+        }
+        assert_eq!(app.notice, "Browser cache cleared.");
     }
 
     #[test]

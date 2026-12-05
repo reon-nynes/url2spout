@@ -15,6 +15,7 @@
 </style>
 <i id="tl"></i><i id="tr"></i><i id="bl"></i><i id="br"></i>
 <button id="action">Change marker</button>
+<button id="twice" style="top:45%;left:35%;width:12%;height:10%;background:rgb(126,72,24)">Double-click</button>
 <input id="entry" aria-label="Overlay text" placeholder="Type here" autocomplete="off">
 <script>
 let seq = 0, chain = Promise.resolve();
@@ -25,6 +26,7 @@ function report(type, e = {}) {
     value:entry.value, viewport:[innerWidth,innerHeight],source:location.pathname});
   chain = chain.then(() => fetch('/events', {method:'POST',body:record}));
 }
+twice.ondblclick = e => report('activated-twice', e);
 action.onclick = () => tl.style.background = 'cyan';
 for (const t of ['mousedown','mouseup','keydown','keyup','wheel','input','click','scroll','blur'])
   addEventListener(t,e=>report(t,e),true);

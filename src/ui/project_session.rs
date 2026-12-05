@@ -48,6 +48,7 @@ pub(super) struct ProjectSession {
     pub(super) path: Option<PathBuf>,
     pub(super) doc: ProjectDoc,
     saved: ProjectDoc,
+    revision: Option<u64>,
     import_origin: Option<PathBuf>,
     pub(super) key: WorkspaceKey,
     pub(super) active: bool,
@@ -66,6 +67,7 @@ impl ProjectSession {
         Self {
             path,
             saved: doc.clone(),
+            revision: None,
             import_origin: None,
             doc,
             key,
@@ -283,7 +285,11 @@ impl App {
             PendingAction::New => {
                 ProjectDoc::new_unnamed().map(|d| ProjectSession::active(d, None))
             }
-            PendingAction::Open(p, path) => Ok(ProjectSession::active(p.doc, Some(path))),
+            PendingAction::Open(p, path) => {
+                let mut session = ProjectSession::active(p.doc, Some(path));
+                session.revision = p.revision;
+                Ok(session)
+            }
             PendingAction::Import(p, origin) => ProjectDoc::new_in(p.doc.base_dir()).map(|empty| {
                 let mut session = ProjectSession::active(empty, None);
                 session.doc = p.doc;
@@ -341,6 +347,9 @@ impl App {
         self.flush_workspace();
     }
     fn save_to(&mut self, path: &Path) -> Result<(), String> {
+        self.save_to_selected(path, false)
+    }
+    fn save_to_selected(&mut self, path: &Path, explicit_save_as: bool) -> Result<(), String> {
         let path = std::path::absolute(path).map_err(|e| e.to_string())?;
         let key = WorkspaceKey::for_path(&path)?;
         // Also protect the origin of an import waiting for the current project to save.
@@ -350,6 +359,7 @@ impl App {
         };
         let protected = [
             Some(self.file.clone()),
+            Some(self.file.with_file_name("workspace.lock")),
             Some(
                 self.file
                     .with_file_name(crate::workspace_state::SESSION_FILE),
@@ -381,7 +391,15 @@ impl App {
         let to = path.parent().ok_or("Missing project directory")?;
         let from = self.session.doc.base_dir();
         let doc = self.session.doc.rebased_to(to)?;
-        ProjectStore::write(&self.session.doc, from, &path)?;
+        let expected = if !explicit_save_as
+            && (self.session.path.as_ref() == Some(&path) || key == self.session.key)
+        {
+            self.session.revision
+        } else {
+            None
+        };
+        let revision = ProjectStore::write_checked(&self.session.doc, from, &path, expected)?;
+        self.session.revision = Some(revision);
         // Invalid unfinished addresses have no resolved target. Preserve their exact text.
         let rebase = |s: &mut Source| {
             if rebase_source(s, from, to).is_err() {
@@ -487,7 +505,7 @@ impl App {
             Some(Open) => self.choose_open(ctx),
             Some(Save | SaveAs) => {
                 if let Some(path) = self.save_destination(matches!(command, Some(SaveAs))) {
-                    if let Err(e) = self.save_to(&path) {
+                    if let Err(e) = self.save_to_selected(&path, matches!(command, Some(SaveAs))) {
                         self.notice = e;
                     }
                 }
@@ -907,6 +925,27 @@ mod tests {
         app.resolve_prompt(Choice::Discard, &ctx);
         assert!(app.session.doc.sources.is_empty() && app.session.path.is_none());
         assert!(!app.session.is_dirty());
+    }
+
+    #[test]
+    fn stale_save_preserves_external_edit_and_live_sender() {
+        let (mut app, dir) = super::super::history_tests::fixture();
+        let path = dir.path().join("project.url2spout");
+        app.save_to(&path).unwrap();
+        app.open_selection(Some(path.clone()), false, &egui::Context::default());
+        app.change_playback(1, Playback::Playing);
+        let mut other = ProjectStore::read(&path).unwrap().doc;
+        other.add("https://other.example", other.defaults);
+        ProjectStore::write(&other, other.base_dir(), &path).unwrap();
+        app.drafts.get_mut(&1).unwrap().label = "my edit".into();
+        app.apply();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(app.save_to(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(app.session.is_dirty());
+        assert_eq!(app.playback(1), Playback::Playing);
+        app.save_to(&dir.path().join("copy.url2spout")).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
 
     #[test]

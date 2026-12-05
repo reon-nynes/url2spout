@@ -27,8 +27,17 @@ try{
     foreach($package in $Executable){
         Write-Output "Testing $(Split-Path $package -Leaf)"
         Copy-Item -LiteralPath $package -Destination $exe -Force
-        foreach($mode in 'cold','warm','repair'){
+        foreach($mode in 'cold','warm','repair','same-length-repair'){
             if($mode -eq 'repair'){Remove-Item -LiteralPath (Join-Path $runtime 'url2spout_ui.dll')}
+            if($mode -eq 'same-length-repair'){
+                $file=[IO.File]::Open((Join-Path $runtime 'url2spout_ui.dll'),'Open','ReadWrite','None')
+                try {
+                    $null=$file.Seek(-1,[IO.SeekOrigin]::End)
+                    $byte=$file.ReadByte()
+                    $null=$file.Seek(-1,[IO.SeekOrigin]::End)
+                    $file.WriteByte($byte -bxor 1)
+                } finally {$file.Dispose()}
+            }
             $launcher=Start-Process $exe -WorkingDirectory $delivery -PassThru -WindowStyle Hidden
             if(!$launcher.WaitForExit(120000) -or $launcher.ExitCode -ne 0){throw "Launcher failed during $mode run"}
             if($mode -eq 'cold'){
@@ -48,6 +57,7 @@ try{
             }
             if($mode -eq 'warm' -and (Get-Item -Force -LiteralPath "$runtime/.ready").LastWriteTimeUtc -ne $initialTime){throw 'Warm launch extracted twice'}
             if(!(Test-Path -LiteralPath "$runtime/url2spout_ui.dll")){throw 'Missing unpacked UI library'}
+            if($mode -eq 'same-length-repair' -and (Get-FileHash -LiteralPath "$runtime/url2spout_ui.dll").Hash -ne $uiHash){throw 'Damaged DLL was not repaired'}
             $end=(Get-Date).AddSeconds(60)
             $window=[IntPtr]::Zero
             do{

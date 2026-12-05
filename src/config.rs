@@ -17,8 +17,6 @@ pub struct Config {
     pub energy_saving: bool,
     pub dark: bool,
     pub language: crate::language::Language,
-    #[serde(skip)]
-    base_dir: Option<PathBuf>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -32,7 +30,6 @@ impl Default for Config {
             energy_saving: false,
             dark: true,
             language: Default::default(),
-            base_dir: None,
         }
     }
 }
@@ -76,7 +73,7 @@ impl Config {
         write_json_atomic(file, self)
     }
     pub fn add(&mut self, address: &str, canvas: Canvas) -> u64 {
-        let source = self.source_candidate(address, canvas);
+        let source = Source::new(0, address, canvas);
         insert_source(&mut self.sources, source)
     }
     pub fn duplicate(&mut self, id: u64) -> Option<u64> {
@@ -84,25 +81,35 @@ impl Config {
         source.key = uuid::Uuid::new_v4().to_string();
         Some(insert_source(&mut self.sources, source))
     }
+}
 
-    pub(crate) fn source_candidate(&self, address: &str, canvas: Canvas) -> Source {
-        Source::with_base(0, address, canvas, self.base_dir.as_deref())
-    }
-
-    pub fn set_project_base(&mut self, base_dir: &Path) {
-        self.base_dir = Some(base_dir.to_owned());
-        for source in &mut self.sources {
-            source.base_dir.clone_from(&self.base_dir);
-        }
-    }
+// The lock file stays in place so all writers lock the same file across atomic replacements.
+pub(crate) fn write_lock(path: &Path) -> Result<fs::File, String> {
+    let open = || -> std::io::Result<fs::File> {
+        fs::create_dir_all(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?;
+        let file = fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        file.lock()?;
+        Ok(file)
+    };
+    open().map_err(|e| format!("{}: {e}", path.display()))
 }
 
 pub(crate) fn write_json_atomic(file: &Path, value: &impl Serialize) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    write_bytes_atomic(file, &bytes)
+}
+
+pub(crate) fn write_bytes_atomic(file: &Path, bytes: &[u8]) -> Result<(), String> {
     let file = std::path::absolute(file).map_err(|e| e.to_string())?;
     let parent = file.parent().ok_or("Missing file directory")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    serde_json::to_writer_pretty(&mut temp, value).map_err(|e| e.to_string())?;
+    temp.write_all(bytes).map_err(|e| e.to_string())?;
     temp.flush()
         .and_then(|_| temp.as_file().sync_all())
         .map_err(|e| e.to_string())?;

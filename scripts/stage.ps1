@@ -6,15 +6,17 @@ try {
     $lock=Get-Content -Raw native/deps.lock.json | ConvertFrom-Json
     $deps=Join-Path $root 'target/deps'
     New-Item -ItemType Directory -Force $deps | Out-Null
-    $cef=Join-Path $deps 'cef'
-    New-Item -Type Directory -Force $cef | Out-Null
-    if (!(Test-Path "$cef/include/cef_version.h") -or !((Get-Content "$cef/include/cef_version.h" -Raw).Contains(($lock.cef -replace '^cef_binary_|_windows64_minimal$','')))) {
-        $archive=Join-Path $deps ($lock.cef+'.tar.bz2')
-        curl.exe -fsSL --retry 3 -o $archive ("https://cef-builds.spotifycdn.com/"+$lock.cef.Replace('+','%2B')+".tar.bz2")
-        if ($LASTEXITCODE -or (Get-FileHash $archive -Algorithm SHA1).Hash -ne $lock.cefSha1) {throw 'CEF download or digest check failed'}
-        tar -xf $archive --strip-components=1 -C $cef
-        if ($LASTEXITCODE) {throw 'CEF extraction failed'}
+    $archive=Join-Path $deps ($lock.cef+'.tar.bz2')
+    if(!(Test-Path (Join-Path $deps ("cef-"+$lock.cefSha1))) -and (!(Test-Path $archive) -or (Get-FileHash $archive -Algorithm SHA1).Hash -ne $lock.cefSha1)){
+        $oldArchive=Join-Path $deps 'cef.tar.bz2'
+        if((Test-Path $oldArchive) -and (Get-FileHash $oldArchive -Algorithm SHA1).Hash -eq $lock.cefSha1){
+            $archive=$oldArchive
+        }else{
+            curl.exe -fsSL --retry 3 -o $archive ("https://cef-builds.spotifycdn.com/"+$lock.cef.Replace('+','%2B')+".tar.bz2")
+            if($LASTEXITCODE){throw 'CEF download failed'}
+        }
     }
+    $cef=& "$PSScriptRoot/cef-sdk.ps1" $deps $archive $lock.cefSha1
     $version=$lock.webview2
     $sdk=Join-Path $env:USERPROFILE ".nuget/packages/microsoft.web.webview2/$version"
     if(!(Test-Path "$sdk/build/native/include/WebView2.h")){
@@ -32,7 +34,7 @@ try {
     }
     git -C "$deps/spout" checkout --quiet $lock.spout
     if ($LASTEXITCODE) {throw 'Pinned Spout SDK unavailable'}
-    cmake -S native -B target/native -G 'Visual Studio 17 2022' -A x64 "-DWEBVIEW2_SDK=$sdk" "-DURL2SPOUT_VERIFY=$($Verification.IsPresent)"
+    cmake -S native -B target/native -G 'Visual Studio 17 2022' -A x64 "-DCEF_ROOT=$cef" "-DWEBVIEW2_SDK=$sdk" "-DURL2SPOUT_VERIFY=$($Verification.IsPresent)"
     if ($LASTEXITCODE) {throw 'CMake configuration failed'}
     cmake --build target/native --config Release --target portable_hosts --parallel 6
     if ($LASTEXITCODE) {throw 'Native build failed'}

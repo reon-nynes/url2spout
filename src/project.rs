@@ -1,5 +1,5 @@
 use crate::{
-    config::{write_json_atomic, Config},
+    config::{write_bytes_atomic, write_lock, Config},
     output_geometry::Size,
     source::{Canvas, Source, SourceFields},
 };
@@ -94,7 +94,19 @@ pub struct MissingAsset {
     pub path: PathBuf,
 }
 
+pub(crate) const CONFLICT: &str =
+    "This project changed on disk. Use Save project as to keep a copy or confirm replacement.";
+const SAVE_LOCK: &str = ".url2spout-save.lock";
+
+fn revision(bytes: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut h = DefaultHasher::new();
+    h.write(bytes);
+    h.finish()
+}
+
 pub struct PreparedProject {
+    pub(crate) revision: Option<u64>,
     pub doc: ProjectDoc,
     pub missing_assets: Vec<MissingAsset>,
 }
@@ -125,12 +137,14 @@ impl ProjectStore {
                 entry.0
             })
             .collect();
-        prepare(ProjectDoc {
+        let mut prepared = prepare(ProjectDoc {
             sources,
             defaults: file.defaults,
             transparent: file.transparent,
             base_dir,
-        })
+        })?;
+        prepared.revision = Some(revision(&bytes));
+        Ok(prepared)
     }
 
     pub fn import_legacy(path: &Path) -> Result<PreparedProject, String> {
@@ -162,6 +176,15 @@ impl ProjectStore {
     }
 
     pub fn write(doc: &ProjectDoc, from_dir: &Path, path: &Path) -> Result<(), String> {
+        Self::write_checked(doc, from_dir, path, None).map(|_| ())
+    }
+
+    pub(crate) fn write_checked(
+        doc: &ProjectDoc,
+        from_dir: &Path,
+        path: &Path,
+        expected: Option<u64>,
+    ) -> Result<u64, String> {
         let path = absolute(path)?;
         let from_dir = absolute(from_dir)?;
         let to_dir = project_directory(&path)?;
@@ -175,15 +198,30 @@ impl ProjectStore {
                 Ok(StoredSource(source))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        write_json_atomic(
-            &path,
-            &ProjectFile {
-                version: VERSION,
-                sources,
-                defaults: doc.defaults,
-                transparent: doc.transparent,
-            },
-        )
+        let bytes = serde_json::to_vec_pretty(&ProjectFile {
+            version: VERSION,
+            sources,
+            defaults: doc.defaults,
+            transparent: doc.transparent,
+        })
+        .map_err(|e| e.to_string())?;
+        if path
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(SAVE_LOCK))
+        {
+            return Err("Choose another project file.".into());
+        }
+        let _lock = write_lock(&to_dir.join(SAVE_LOCK))?;
+        if let Some(expected) = expected {
+            match fs::read(&path) {
+                Ok(current) if revision(&current) == expected => {}
+                Ok(_) => return Err(CONFLICT.into()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(CONFLICT.into()),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        write_bytes_atomic(&path, &bytes)?;
+        Ok(revision(&bytes))
     }
 }
 
@@ -261,6 +299,7 @@ fn prepare(doc: ProjectDoc) -> Result<PreparedProject, String> {
         })
         .collect();
     Ok(PreparedProject {
+        revision: None,
         doc,
         missing_assets,
     })

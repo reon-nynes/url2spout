@@ -11,6 +11,7 @@ pub(crate) enum BrowserInput {
     Button {
         pos: Pos2,
         button: u8,
+        clicks: u8,
         down: bool,
         buttons: u8,
         mods: u8,
@@ -177,12 +178,13 @@ impl BrowserInput {
             Self::Button {
                 pos,
                 button,
+                clicks,
                 down,
                 buttons,
                 mods,
             } => (
                 InputKind::Mouse,
-                json!({"type":if down{"mousePressed"}else{"mouseReleased"},"x":pos.x,"y":pos.y,"button":button_name(button),"buttons":buttons,"clickCount":1,"modifiers":mods}),
+                json!({"type":if down{"mousePressed"}else{"mouseReleased"},"x":pos.x,"y":pos.y,"button":button_name(button),"buttons":buttons,"clickCount":clicks,"modifiers":mods}),
             ),
             Self::Wheel { pos, delta, mods } => (
                 InputKind::Mouse,

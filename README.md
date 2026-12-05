@@ -11,7 +11,7 @@ Choose one portable executable.
 | WebView2 | **url2spout-webview2-portable.exe** | Smaller download. Uses the installed Microsoft Edge WebView2 Evergreen Runtime. |
 | CEF | **url2spout-cef-portable.exe** | Includes its pinned Chromium runtime. Works without a WebView2 installation. |
 
-Double-click the executable. The first launch verifies and expands its embedded runtime into `%LOCALAPPDATA%\url2spout\runtime\<payload-hash>`. Later launches reuse that build. One file is sufficient for distribution. The runtime cache, application preferences and browser profile live on each Windows account. Each update has its own runtime directory. The folder distribution is also available as a ZIP. Extract its full contents before starting `url2spout.exe`.
+Double-click the executable. The first launch verifies and expands its embedded runtime into `%LOCALAPPDATA%\url2spout\runtime\<payload-hash>`. Later launches reuse that build after checking the cached executable and DLL contents. One file is sufficient for distribution. The runtime cache, application preferences and browser profile live on each Windows account. Each update has its own runtime directory. The folder distribution is also available as a ZIP. Extract its full contents before starting `url2spout.exe`.
 
 The WebView2 edition requires the [Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 
@@ -23,7 +23,7 @@ Choose **Settings → Language → 简体中文** to switch immediately. The app
 4. Select **Start output**, then choose the displayed sender name in your Spout receiver. Use the copy icon beside **Spout sender name** in Properties when configuring a receiver manually. In OBS, add a Spout2 Capture source using an installed Spout2 receiver plugin.
 5. **Hide preview** disables the in-app preview. With it hidden, dragging a corner keeps the current output running until release applies the new size. Esc leaves the size unchanged. **Pause all** freezes the published images while the pages continue running. **Stop output** releases a source. Closing the window keeps publishing in the system tray. Left-click the tray icon to reopen the window. To stop all outputs and exit, use the quit button in the window or right-click the tray icon and choose Quit.
 
-**Undo** (Ctrl+Z) and **Redo** (Ctrl+Y or Ctrl+Shift+Z) follow source creation, duplication, deletion, start, pause, resume, stop, applied property changes and completed resizes across all sources. Pause all and Resume all each count as one step and restore the previous mix of playback states. Replay selects the affected source when it exists. Restoring a stopped or deleted browser reopens its address and cannot rewind its previous page session. Hover over either button to see its target source and shortcut. Text fields and numeric editors keep their own typing shortcuts. Global history pauses during a dialog or resize drag. Editing, undoing or redoing a URL keeps the running Spout sender registered, so OBS can stay connected to the same sender. The new address loads in the browser and may reset page state. Changing the sender name registers a new sender. Saved properties survive a restart, while history starts empty.
+**Undo** (Ctrl+Z) and **Redo** (Ctrl+Y or Ctrl+Shift+Z) follow source creation, duplication, deletion, start, pause, resume, stop, applied property changes and completed resizes across all sources. Pause all and Resume all each count as one step and restore the previous mix of playback states. Replay selects the affected source when it exists. Restoring a stopped or deleted browser reopens its address and cannot rewind its previous page session. Hover over either button to see its target source and shortcut. Text fields and numeric editors keep their own typing shortcuts. Global history pauses during a dialog or resize drag. Editing, undoing or redoing a URL keeps the running Spout sender registered, so OBS can stay connected to the same sender. The new address loads in the browser and may reset page state. Changing the sender name registers a new sender. History keeps up to 16 MiB of edits and drops the oldest steps when it reaches that limit. A single edit larger than the limit clears the available undo steps. Saved properties survive a restart, while history starts empty.
 
 Hover over a source row to duplicate it, start, pause or resume its output, or delete it. Pausing freezes its published frame. Deleting asks for confirmation.
 
@@ -42,7 +42,7 @@ New sources start linked. Committing a different stream size unlinks them. Manua
 
 ### Save the project or just the view
 
-**Save project** writes applied edits to a versioned `.url2spout` file. The first save asks for a location. A star beside the name marks unsaved project content. Apply property drafts you want included. Closing the main window hides it in the tray. New, Open and Quit (including tray Quit) ask **Save / Don't Save / Cancel** when leaving unfinished work. Cancel keeps the current output running. Don't Save discards the pending content changes.
+**Save project** writes applied edits to a versioned `.url2spout` file. The first save asks for a location. A star beside the name marks unsaved project content. Apply property drafts you want included. If another window changed the file, Save preserves its edits. Use **Save project as** to keep a separate copy or confirm replacement in the file chooser. The app leaves a small `.url2spout-save.lock` file in the project directory to coordinate saves. Closing the main window hides it in the tray. New, Open and Quit (including tray Quit) ask **Save / Don't Save / Cancel** when leaving unfinished work. Cancel keeps the current output running. Don't Save discards the pending content changes.
 
 Pan and zoom are saved automatically on this PC for each project path and source. They do not add a star, clear redo or cause a quit prompt. Linked views share a position. Independent views remember separate positions. **Save project as** copies the current views to the new project path and switches to it. Later navigation in either project leaves the other’s views unchanged. Local HTML paths are adjusted to keep referring to the same files when saving to another directory.
 
@@ -94,6 +94,8 @@ One release build creates **both** portable executables in `target/` and matchin
 cargo test --locked --all-targets
 cargo test --locked --all-targets --features verification
 ./scripts/stage.ps1 -Release -Verification
+python scripts/test_browser_loading.py
+python scripts/test_cef_sdk.py
 python scripts/test_project_session.py webview2 cef
 python scripts/test_output_tools.py webview2 cef
 ./scripts/smoke.ps1 -Case DualOutput -AppDir target/webview2-verification

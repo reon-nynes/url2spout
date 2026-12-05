@@ -1,4 +1,5 @@
 #include "bridge.h"
+#include "command_queue.h"
 #include "desktop_preview.h"
 #include "graphics.h"
 #include "page_input.h"
@@ -37,6 +38,10 @@ using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 constexpr UINT frame_message = WM_APP + 45, command_message = WM_APP + 46;
 HWND host = nullptr;
+CommandQueue commands;
+bool post_command(std::function<void()> fn) {
+  return commands.post(std::move(fn), [] { return PostMessageW(host, command_message, 0, 0); });
+}
 Compositor compositor{nullptr};
 ComPtr<ICoreWebView2Environment3> environment;
 ComPtr<IWICImagingFactory> imaging;
@@ -163,7 +168,7 @@ struct Page : std::enable_shared_from_this<Page> {
             [weak](ICoreWebView2 *,
                    ICoreWebView2NavigationStartingEventArgs *) -> HRESULT {
               if (auto self = weak.lock()) {
-                self->loaded = false;
+                self->loaded = self->document_started = false;
                 self->needs_paint_fence = self->fence_inflight = false;
                 ++self->revision;
                 self->pending = false;
@@ -540,7 +545,7 @@ struct Page : std::enable_shared_from_this<Page> {
               if (auto self = weak.lock(); self && !self->stopped) {
                 self->snapshot_inflight = false;
                 if (version != self->revision || self->recovering ||
-                    !self->loaded)
+                    !self->document_started || (self->awaiting_initial_paint && !self->loaded))
                   return S_OK;
                 try {
                   check_hresult(result);
@@ -704,7 +709,7 @@ struct Page : std::enable_shared_from_this<Page> {
       }
       return;
     }
-    if (!loaded || failed)
+    if (!document_started || (awaiting_initial_paint && !loaded) || failed)
       return;
     // A removed device can stop producing capture callbacks entirely.
     if (now >= next_device_check && gpu) {
@@ -848,9 +853,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     return 0;
   }
   if (msg == command_message) {
-    std::unique_ptr<std::function<void()>> command(
-        reinterpret_cast<std::function<void()> *>(l));
-    (*command)();
+    commands.dispatch();
     return 0;
   }
   if (msg == frame_message) {
@@ -889,13 +892,8 @@ template <class F> auto on_sta(F fn) {
   auto result = task->get_future();
   // Dispatch outside a SendMessage callback so WebView2 may make outgoing COM
   // calls.
-  auto *command = new std::function<void()>([task] { (*task)(); });
-  if (!PostMessageW(host, command_message, 0,
-                    reinterpret_cast<LPARAM>(command))) {
-    auto error = GetLastError();
-    delete command;
-    throw_hresult(HRESULT_FROM_WIN32(error));
-  }
+  if (!post_command([task] { (*task)(); }))
+    throw std::runtime_error("Could not wake WebView2 browser thread");
   return result.get();
 }
 template <class F> void with_page(uint64_t id, F fn) {
@@ -1018,7 +1016,7 @@ void begin_resize(uint64_t id) {
 void offer_viewport(uint64_t id, unsigned w, unsigned h, float scale) {
   if (!offers.put(id, {w, h, scale}))
     return;
-  auto *command = new std::function<void()>([id] {
+  if (!post_command([id] {
     auto size = offers.take(id);
     auto it = pages.find(id);
     if (!size || it == pages.end() || !it->second->holding)
@@ -1031,10 +1029,7 @@ void offer_viewport(uint64_t id, unsigned w, unsigned h, float scale) {
     } catch (...) {
       p.handle_failure(problem());
     }
-  });
-  if (!PostMessageW(host, command_message, 0,
-                    reinterpret_cast<LPARAM>(command))) {
-    delete command;
+  })) {
     offers.take(id);
   }
 }

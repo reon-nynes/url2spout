@@ -198,9 +198,7 @@ impl App {
                 } else {
                     let draft = self.drafts.get(&id).cloned();
                     self.remove_source(saved, saved.previous_selection)?;
-                    if let Some(Entry::Added(s) | Entry::Deleted(s)) = self.history.peek_mut(dir) {
-                        s.draft = draft;
-                    }
+                    self.history.set_replay_draft(dir, draft);
                 }
             }
             Entry::Playback { focus, changes, .. } => {

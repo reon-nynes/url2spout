@@ -4,6 +4,7 @@ use eframe::egui::{self, Pos2, Rect, Vec2};
 pub(super) struct InputTarget {
     pub id: u64,
     pub page: Rect,
+    pub pixels_per_point: f32,
     pub clip: Rect,
     pub css: Vec2,
 }
@@ -70,6 +71,7 @@ pub(super) struct PageInput {
     pointer: Option<Pos2>,
     css_pos: Pos2,
     buttons: u8,
+    last_click: Option<(u8, Pos2, std::time::Instant, u8)>,
     keys: Vec<HeldKey>,
     mods: u8,
     // Keys still held after their page stopped owning keyboard input.
@@ -93,6 +95,39 @@ fn button_bit(b: egui::PointerButton) -> u8 {
     }
 }
 impl PageInput {
+    fn click_count(
+        &mut self,
+        button: u8,
+        pos: Pos2,
+        down: bool,
+        pixels_per_point: f32,
+        dpi: u32,
+    ) -> u8 {
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetDoubleClickTime() -> u32;
+            fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
+        }
+        if !down {
+            return self.last_click.filter(|c| c.0 == button).map_or(1, |c| c.3);
+        }
+        let now = std::time::Instant::now();
+        let count = self
+            .last_click
+            .and_then(|(last, p, time, count)| {
+                let delta = (pos - p).abs() * (2. * pixels_per_point);
+                let within = unsafe {
+                    now.duration_since(time).as_millis() <= u128::from(GetDoubleClickTime())
+                        && delta.x <= GetSystemMetricsForDpi(36, dpi) as f32
+                        && delta.y <= GetSystemMetricsForDpi(37, dpi) as f32
+                };
+                (button == last && within && count < 3).then_some(count + 1)
+            })
+            .unwrap_or(1);
+        self.last_click = Some((button, pos, now, count));
+        count
+    }
+
     pub(super) fn focused(&self) -> bool {
         self.focused
     }
@@ -152,6 +187,7 @@ impl PageInput {
                         BrowserInput::Button {
                             pos: self.css_pos,
                             button,
+                            clicks: self.last_click.filter(|c| c.0 == button).map_or(1, |c| c.3),
                             down: false,
                             buttons: self.buttons,
                             mods: self.mods,
@@ -165,6 +201,7 @@ impl PageInput {
                 send(id, BrowserInput::Focus(false));
             }
         }
+        self.last_click = None;
         self.focused = false;
         self.pointer = None;
     }
@@ -364,6 +401,14 @@ impl PageInput {
                             BrowserInput::Button {
                                 pos: self.css_pos,
                                 button: bit,
+                                clicks: self.click_count(
+                                    bit,
+                                    *pos,
+                                    *pressed,
+                                    t.pixels_per_point,
+                                    (96. * raw.viewport().native_pixels_per_point.unwrap_or(1.))
+                                        .round() as u32,
+                                ),
                                 down: *pressed,
                                 buttons: self.buttons,
                                 mods: self.mods,
@@ -508,6 +553,7 @@ mod tests {
         // Client physical (187.5, 125) at Windows scale 1.25 is (150,100) points.
         InputTarget {
             id,
+            pixels_per_point: 1.25,
             page: Rect::from_min_size(pos2(-150., 25.), vec2(600., 300.)),
             clip: Rect::from_min_max(pos2(0., 50.), pos2(380., 325.)),
             css: vec2(800., 400.),
@@ -544,6 +590,30 @@ mod tests {
         (raw.events, sent, exit)
     }
     #[test]
+    fn repeat_clicks_report_matching_press_and_release_counts() {
+        let mut state = PageInput::default();
+        let mut counts = Vec::new();
+        for (id, p) in [
+            (1, pos2(150., 100.)),
+            (1, pos2(150., 100.)),
+            (1, pos2(175., 100.)),
+            (2, pos2(175., 100.)),
+        ] {
+            for (_, event) in run(
+                &mut state,
+                Some(target(id)),
+                vec![press(p, true), press(p, false)],
+            )
+            .1
+            {
+                if let Some(n) = event.protocol().1["clickCount"].as_u64() {
+                    counts.push(n);
+                }
+            }
+        }
+        assert_eq!(counts, [1, 1, 2, 2, 1, 1, 1, 1]);
+    }
+    #[test]
     fn page_input_maps_full_rectangle_and_keeps_app_history_out_of_page_editing() {
         let mut state = PageInput::default();
         let p = pos2(150., 100.);
@@ -563,6 +633,7 @@ mod tests {
             BrowserInput::Button {
                 pos: pos2(400., 100.),
                 button: 1,
+                clicks: 1,
                 down: true,
                 buttons: 1,
                 mods: 0

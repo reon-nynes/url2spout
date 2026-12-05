@@ -22,7 +22,7 @@ fn cache_root() -> Result<PathBuf> {
 
 // Directory publication is atomic. The OS releases the build-specific file lock if a
 // launcher is interrupted. Chromium only sees a complete runtime with its own bootstrap.
-fn prepare(root: &Path, digest: &str, length: u64) -> Result<PathBuf> {
+fn prepare(exe: &Path, root: &Path, digest: &str, length: u64, manifest: &str) -> Result<PathBuf> {
     fs::create_dir_all(root)?;
     let lock = File::options()
         .read(true)
@@ -32,7 +32,7 @@ fn prepare(root: &Path, digest: &str, length: u64) -> Result<PathBuf> {
         .open(root.join(format!("{digest}.lock")))?;
     lock.lock()?;
     let destination = root.join(digest);
-    let mut file = BufReader::new(File::open(env::current_exe()?)?);
+    let mut file = BufReader::new(File::open(exe)?);
     let start = file
         .get_ref()
         .metadata()?
@@ -48,6 +48,24 @@ fn prepare(root: &Path, digest: &str, length: u64) -> Result<PathBuf> {
             if entry.is_file()
                 && !fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == entry.size())
             {
+                complete = false;
+                break;
+            }
+        }
+    }
+    if complete {
+        for record in manifest.lines() {
+            let (expected, name) = record
+                .split_once(' ')
+                .ok_or("Invalid embedded file digest")?;
+            let valid = File::open(destination.join(name))
+                .and_then(|mut file| {
+                    let mut hash = Sha256::new();
+                    io::copy(&mut file, &mut hash)?;
+                    Ok(format!("{:x}", hash.finalize()) == expected)
+                })
+                .unwrap_or(false);
+            if !valid {
                 complete = false;
                 break;
             }
@@ -104,7 +122,13 @@ fn run() -> Result<()> {
     let length = option_env!("URL2SPOUT_PAYLOAD_LENGTH")
         .ok_or("Missing payload size")?
         .parse()?;
-    let runtime = prepare(&cache_root()?, digest, length)?;
+    let runtime = prepare(
+        &env::current_exe()?,
+        &cache_root()?,
+        digest,
+        length,
+        option_env!("URL2SPOUT_RUNTIME_DIGESTS").ok_or("Missing runtime file digests")?,
+    )?;
     Command::new(runtime.join("url2spout.exe"))
         .current_dir(runtime)
         .args(env::args_os().skip(1))
@@ -127,4 +151,29 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    #[test]
+    fn same_length_damage_is_repaired_on_warm_launch() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let payload = dir.path().join("payload.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&payload)?);
+        zip.start_file("ui.dll", zip::write::SimpleFileOptions::default())?;
+        zip.write_all(b"original")?;
+        zip.finish()?;
+        let bytes = fs::read(&payload)?;
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let manifest = format!("{:x} ui.dll", Sha256::digest(b"original"));
+        let root = dir.path().join("runtime");
+        let launch = || prepare(&payload, &root, &digest, bytes.len() as u64, &manifest);
+        let cached = launch()?.join("ui.dll");
+        fs::write(&cached, b"modified")?;
+        launch()?;
+        assert_eq!(fs::read(cached)?, b"original");
+        Ok(())
+    }
 }

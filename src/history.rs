@@ -1,4 +1,17 @@
 use crate::source::Source;
+use std::collections::VecDeque;
+
+const HISTORY_BYTES: usize = 16 * 1024 * 1024;
+
+// Include heap-backed fields as well as each entry's inline storage.
+fn source_bytes(s: &Source) -> usize {
+    s.key.capacity()
+        + s.address.capacity()
+        + s.label.capacity()
+        + s.name.capacity()
+        + s.css.capacity()
+        + s.base_dir.as_ref().map_or(0, |p| p.capacity())
+}
 
 #[derive(Clone, Copy)]
 pub enum Direction {
@@ -45,6 +58,19 @@ pub enum Entry {
 }
 
 impl Entry {
+    fn bytes(&self) -> usize {
+        size_of::<Self>()
+            + match self {
+                Self::Edit { before, after } => source_bytes(before) + source_bytes(after),
+                Self::Added(s) | Self::Deleted(s) => {
+                    source_bytes(&s.source) + s.draft.as_ref().map_or(0, source_bytes)
+                }
+                Self::Playback { label, changes, .. } => {
+                    label.capacity() + changes.capacity() * size_of::<PlaybackChange>()
+                }
+            }
+    }
+
     pub fn target(&self) -> (u64, &str) {
         match self {
             Self::Edit { after, .. } => (after.id, &after.label),
@@ -55,8 +81,9 @@ impl Entry {
 }
 #[derive(Default)]
 pub struct History {
-    undo: Vec<Entry>,
-    redo: Vec<Entry>,
+    undo: VecDeque<Entry>,
+    redo: VecDeque<Entry>,
+    bytes: usize,
 }
 
 impl History {
@@ -76,7 +103,21 @@ impl History {
                 Entry::Playback { .. } => {}
             }
         }
+        self.bytes = self.undo.iter().chain(&self.redo).map(Entry::bytes).sum();
+        self.trim();
     }
+
+    fn trim(&mut self) {
+        while self.bytes > HISTORY_BYTES {
+            let oldest = self
+                .undo
+                .pop_front()
+                .or_else(|| self.redo.pop_front())
+                .unwrap();
+            self.bytes -= oldest.bytes();
+        }
+    }
+
     pub fn record(&mut self, before: Source, after: Source) {
         assert_eq!(before.id, after.id);
         if before != after {
@@ -85,21 +126,29 @@ impl History {
     }
 
     pub fn push(&mut self, entry: Entry) {
-        self.undo.push(entry);
-        self.redo.clear();
+        self.bytes -= self.redo.drain(..).map(|e| e.bytes()).sum::<usize>();
+        self.bytes += entry.bytes();
+        self.undo.push_back(entry);
+        self.trim();
     }
 
-    pub fn peek_mut(&mut self, dir: Direction) -> Option<&mut Entry> {
-        match dir {
-            Direction::Undo => self.undo.last_mut(),
-            Direction::Redo => self.redo.last_mut(),
+    pub(crate) fn set_replay_draft(&mut self, dir: Direction, draft: Option<Source>) {
+        let entry = match dir {
+            Direction::Undo => self.undo.back_mut(),
+            Direction::Redo => self.redo.back_mut(),
+        };
+        if let Some(Entry::Added(s) | Entry::Deleted(s)) = entry {
+            self.bytes -= s.draft.as_ref().map_or(0, source_bytes);
+            self.bytes += draft.as_ref().map_or(0, source_bytes);
+            s.draft = draft;
+            // The caller moves this entry to the other stack before trimming.
         }
     }
 
     pub fn peek(&self, dir: Direction) -> Option<&Entry> {
         match dir {
-            Direction::Undo => self.undo.last(),
-            Direction::Redo => self.redo.last(),
+            Direction::Undo => self.undo.back(),
+            Direction::Redo => self.redo.back(),
         }
     }
 
@@ -108,8 +157,9 @@ impl History {
             Direction::Undo => (&mut self.undo, &mut self.redo),
             Direction::Redo => (&mut self.redo, &mut self.undo),
         };
-        if let Some(entry) = from.pop() {
-            to.push(entry);
+        if let Some(entry) = from.pop_back() {
+            to.push_back(entry);
+            self.trim();
         }
     }
 }
@@ -180,6 +230,29 @@ mod tests {
         resized
     }
 
+    #[test]
+    fn large_data_urls_evict_old_edits_and_keep_recent_redo() {
+        let mut history = History::default();
+        let mut before = source(1);
+        before.address = format!("data:text/html,{}", "x".repeat(1024 * 1024));
+        for n in 1..=12 {
+            let mut after = before.clone();
+            after.label = n.to_string();
+            history.record(before, after.clone());
+            before = after;
+        }
+        let mut labels = Vec::new();
+        while let Some(entry) = history.peek(Undo) {
+            labels.push(entry.target().1.to_string());
+            history.advance(Undo);
+        }
+        assert_eq!(labels.first().unwrap(), "12");
+        assert!(labels.len() >= 2 && labels.len() <= 7, "{labels:?}");
+        for label in labels.iter().rev() {
+            assert_eq!(history.peek(Redo).unwrap().target().1, label);
+            history.advance(Redo);
+        }
+    }
     #[test]
     fn undo_b_then_a_redo_a_then_b() {
         let mut history = History::default();

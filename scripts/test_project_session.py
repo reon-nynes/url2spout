@@ -433,6 +433,8 @@ def exercise(engine):
             assert not find(hwnd, "Close", "Button")
             click("Settings")
             click("简体中文")
+            # Wait for the localized accessibility tree before operating the translated dialog.
+            control(hwnd, "新建工程", "Button", seconds=30)
             close_square("关闭")
             for label in ["新建工程", "打开工程", "保存工程", "工程另存为"]:
                 control(hwnd, label, "Button")

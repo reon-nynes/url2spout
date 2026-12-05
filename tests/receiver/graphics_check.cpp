@@ -1,6 +1,20 @@
 #include "graphics.h"
 #include <cstdio>
+#include "command_queue.h"
 int main() {
+  CommandQueue commands;
+  int sequence = 0;
+  commands.dispatch();
+  auto add = [&](int n) { return [&, n] { sequence = sequence * 10 + n; }; };
+  if (!commands.post(add(1), [] { return true; }) ||
+      commands.post(add(9), [] { return false; }) ||
+      !commands.post(add(2), [] { return true; }))
+    return 3;
+  commands.dispatch();
+  commands.dispatch();
+  commands.dispatch();
+  if (sequence != 12)
+    return 4;
   for (bool scaled : {false, true}) {
     Graphics gpu("Url2spoutGraphicsCheck-" +
                  std::to_string(GetCurrentProcessId()));

@@ -34,6 +34,7 @@ impl Language {
 }
 
 const DIAGNOSTICS: &[(&str, &str)] = &[
+    (crate::project::CONFLICT, "磁盘上的工程已更改。请使用工程另存为保存副本，或确认替换原文件。"),
     ("The browser could not accept the new address. The source was left unchanged.", "浏览器无法打开新地址。来源设置未更改。"),
     ("Invalid address", "无效的网址"),
     ("Invalid sender name", "无效的发送端名称"),
@@ -51,7 +52,7 @@ const DIAGNOSTICS: &[(&str, &str)] = &[
     ("Unsupported settings version ", "不支持的设置版本："),
     ("Duplicate source IDs in settings.", "设置中存在重复的来源 ID。"),
     ("Browser cache cleared.", "已清除浏览器缓存。"),
-    ("Cache clearing timed out.", "清除缓存超时。"),
+    ("Could not clear browser cache.", "无法清除浏览器缓存。"),
     ("Page returned HTTP ", "网页返回 HTTP "),
     ("Page load failed (", "网页加载失败 ("),
     ("Chromium renderer exited (", "Chromium 渲染进程已退出（"),

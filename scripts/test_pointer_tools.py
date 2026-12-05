@@ -168,6 +168,11 @@ def exercise_pointer(engine, profile):
             and abs(hit["y"] - hit["actionCenter"][1]) <= 2
         ), hit
         receiver("dual-clicked")
+        twice = point((126, 72, 24))
+        mouse(hwnd, 0x200, *twice)
+        for message in (0x201, 0x202, 0x201, 0x202):
+            mouse(hwnd, message, *twice, settle=False)
+        seen("activated-twice", target="twice", trusted=True)
         at(point(teal))
         key(hwnd, 65)
         key(hwnd, 66)

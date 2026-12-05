@@ -21,7 +21,9 @@ target_link_libraries(url2spout_webview2 PRIVATE url2spout_graphics
   "${WEBVIEW2_SDK}/build/native/x64/WebView2LoaderStatic.lib"
   windowsapp CoreMessaging windowscodecs version shlwapi)
 
-get_filename_component(CEF_ROOT "../target/deps/cef" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+if(NOT IS_DIRECTORY "${CEF_ROOT}/cmake")
+  message(FATAL_ERROR "Pass the extracted pinned CEF SDK via -DCEF_ROOT")
+endif()
 list(APPEND CMAKE_MODULE_PATH "${CEF_ROOT}/cmake")
 find_package(CEF REQUIRED)
 add_subdirectory("${CEF_LIBCEF_DLL_WRAPPER_PATH}" cef_wrapper)

@@ -121,7 +121,12 @@ public:
                   self->pixel = true;
                   self->received = false;
                   self->fallback_pending = false;
-                  self->error = reason;
+                  self->error = reason + ". Browser reloaded; page state may have reset.";
+                  if (auto frame = original->GetMainFrame(); frame && frame->IsValid()) {
+                    auto current = frame->GetURL().ToString();
+                    if (!current.empty() && (current != "about:blank" || self->first_document_loaded))
+                      self->url = std::move(current);
+                  }
                   original->GetHost()->CloseBrowser(true);
                   try {
                     self->start();
