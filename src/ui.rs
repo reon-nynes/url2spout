@@ -6,6 +6,8 @@ use crate::{
 use project_session::*;
 use std::path::Path;
 mod chrome;
+#[cfg(test)]
+mod default_aspect_tests;
 mod lifecycle;
 mod output_tools;
 mod page_input;
@@ -153,6 +155,7 @@ struct App {
     selected: Option<u64>,
     drafts: BTreeMap<u64, Source>,
     aspect_locks: BTreeMap<String, [Option<AspectLock>; 2]>,
+    default_aspect_lock: Option<AspectLock>,
     history: History,
     adding: bool,
     new_address: String,
@@ -230,6 +233,7 @@ impl App {
             selected: None,
             drafts: BTreeMap::new(),
             aspect_locks: BTreeMap::new(),
+            default_aspect_lock: None,
             history: History::default(),
             adding: false,
             new_address: String::new(),
@@ -870,7 +874,7 @@ impl App {
                 } else {
                     (&mut draft.stream_size.width, &mut draft.stream_size.height)
                 };
-                dimensions(ui, w, h, l, Some((lock, &self.chrome)));
+                dimensions(ui, w, h, l, lock, &self.chrome);
                 if browser {
                     frame_settings(ui, &mut draft.canvas, l, appearance::muted(ui));
                 }
@@ -1328,6 +1332,8 @@ impl App {
                     if chrome::window_heading(ui, &self.chrome, l, l.t("Settings", "设置")) {
                         open = false;
                     }
+                    // Reserve the scrollbar gutter so it cannot cover the dimension lock.
+                    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
                     egui::ScrollArea::vertical()
                         .id_salt("settings-body")
                         .max_height(ui.available_height())
@@ -1407,7 +1413,16 @@ impl App {
                 "将网页背景设为透明。",
             ));
             ui.strong(l.t("New-source defaults", "新来源默认值"));
-            canvas(ui, &mut self.session.doc.defaults, l);
+            let c = &mut self.session.doc.defaults;
+            dimensions(
+                ui,
+                &mut c.width,
+                &mut c.height,
+                l,
+                &mut self.default_aspect_lock,
+                &self.chrome,
+            );
+            frame_settings(ui, c, l, appearance::muted(ui));
         } else {
             ui.label(l.t(
                 "Create or open a project to change its output settings.",
@@ -1690,11 +1705,6 @@ fn html_file(l: Language) -> Option<String> {
         .pick_file()
         .map(|p| p.to_string_lossy().into_owned())
 }
-fn canvas(ui: &mut egui::Ui, c: &mut Canvas, l: Language) {
-    dimensions(ui, &mut c.width, &mut c.height, l, None);
-    let hint = appearance::muted(ui);
-    frame_settings(ui, c, l, hint);
-}
 #[derive(Clone, Copy)]
 struct AspectLock {
     original: [u32; 2],
@@ -1730,18 +1740,13 @@ fn dimensions(
     width: &mut u32,
     height: &mut u32,
     l: Language,
-    controls: Option<(&mut Option<AspectLock>, &chrome::Icons)>,
+    lock: &mut Option<AspectLock>,
+    icons: &chrome::Icons,
 ) {
     let hint = appearance::muted(ui);
     let gap = ui.spacing().item_spacing.x;
-    let button_space = if controls.is_some() { 28. + gap } else { 0. };
-    let field_width = ((ui.available_width() - gap - button_space) / 2.).max(1.);
+    let field_width = ((ui.available_width() - 28. - 2. * gap) / 2.).max(1.);
     let mut size = [*width, *height];
-    let mut unlocked = None;
-    let (lock, icons) = match controls {
-        Some((lock, icons)) => (lock, Some(icons)),
-        None => (&mut unlocked, None),
-    };
     if let Some(ratio) = lock {
         ratio.observe(size);
     }
@@ -1767,30 +1772,28 @@ fn dimensions(
                     ),
                 );
             }
-            if let Some(icons) = icons {
-                let locked = lock.is_some();
-                let label = if locked {
-                    l.t("Unlock aspect ratio", "解锁宽高比")
-                } else {
-                    l.t("Lock aspect ratio", "锁定宽高比")
-                };
-                let help = if locked {
-                    l.t(
-                        "Edit width and height independently.",
-                        "分别编辑宽度和高度。",
-                    )
-                } else {
-                    l.t(
-                        "Keep the current proportions when editing width or height.",
-                        "更改宽度或高度时保持当前宽高比。",
-                    )
-                };
-                if icons
-                    .button(ui, "link-horizontal", label, help, locked, true)
-                    .clicked()
-                {
-                    *lock = (!locked).then(|| AspectLock::new(size));
-                }
+            let locked = lock.is_some();
+            let label = if locked {
+                l.t("Unlock aspect ratio", "解锁宽高比")
+            } else {
+                l.t("Lock aspect ratio", "锁定宽高比")
+            };
+            let help = if locked {
+                l.t(
+                    "Edit width and height independently.",
+                    "分别编辑宽度和高度。",
+                )
+            } else {
+                l.t(
+                    "Keep the current proportions when editing width or height.",
+                    "更改宽度或高度时保持当前宽高比。",
+                )
+            };
+            if icons
+                .button(ui, "link-horizontal", label, help, locked, true)
+                .clicked()
+            {
+                *lock = (!locked).then(|| AspectLock::new(size));
             }
             ui.end_row();
         });
@@ -1930,6 +1933,17 @@ mod history_tests {
             bounds(&after, "English").y0 < language.y0,
             "Settings content did not scroll"
         );
+        frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., -1000.),
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let bottom = frame(vec![]);
+        let lock = bounds(&bottom, "Lock aspect ratio");
+        assert!(
+            lock.x1 <= scrollbar(&bottom).x0,
+            "Settings scrollbar overlaps the aspect lock"
+        );
     }
 
     #[test]
@@ -1985,6 +1999,7 @@ mod history_tests {
             selected: None,
             drafts: BTreeMap::new(),
             aspect_locks: BTreeMap::new(),
+            default_aspect_lock: None,
             history: History::default(),
             adding: false,
             new_address: String::new(),

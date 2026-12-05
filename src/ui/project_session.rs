@@ -315,6 +315,7 @@ impl App {
         self.history = History::default();
         self.drafts.clear();
         self.aspect_locks.clear();
+        self.default_aspect_lock = None;
         self.adding = false;
         self.settings = false;
         self.properties = false;

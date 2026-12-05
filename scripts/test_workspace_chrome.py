@@ -313,6 +313,15 @@ def exercise(executable, locale):
             image("compact")
             click_control(hwnd, settings, "Button")
             heading_close = control(hwnd, close, "Button")
+            heading_title = control(hwnd, settings, "Text")
+
+            def bounds(e):
+                return tuple(e[k] for k in ("x", "y", "w", "h"))
+
+            def assert_fixed_header():
+                assert bounds(control(hwnd, close, "Button")) == bounds(heading_close)
+                assert bounds(control(hwnd, settings, "Text")) == bounds(heading_title)
+
             language = control(hwnd, tr("Language", "语言"))
             x, y = client_point(hwnd, language)
             mouse(hwnd, 0x200, x + round(12 * dpi), y + round(45 * dpi))
@@ -337,9 +346,20 @@ def exercise(executable, locale):
                 for n in after
                 if n["name"] == language["name"]
             ), "Settings did not scroll"
+            default_lock = control(hwnd, lock, "Button")
+            assert default_lock["y"] >= bottom(fixed)
+            assert right(default_lock) + 6 * dpi <= right(fixed), (
+                "Missing gutter beside default aspect lock"
+            )
+            click_control(hwnd, lock, "Button")
+            assert bounds(control(hwnd, unlock, "Button")) == bounds(default_lock)
+            assert_fixed_header()
             x, y = client_point(hwnd, fixed)
             mouse(hwnd, 0x200, x + round(8 * dpi), y + round(48 * dpi))
             image("settings-bottom")
+            click_control(hwnd, unlock, "Button")
+            control(hwnd, lock, "Button")
+            assert_fixed_header()
             click_control(hwnd, close, "Button")
             click_control(hwnd, quit_label, "Button")
             assert proc.wait(30) == 0

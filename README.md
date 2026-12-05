@@ -46,7 +46,7 @@ New sources start linked. Committing a different stream size unlinks them. Manua
 
 Pan and zoom are saved automatically on this PC for each project path and source. They do not add a star, clear redo or cause a quit prompt. Linked views share a position. Independent views remember separate positions. **Save project as** copies the current views to the new project path and switches to it. Later navigation in either project leaves the other’s views unchanged. Local HTML paths are adjusted to keep referring to the same files when saving to another directory.
 
-The status bar describes the hovered or keyboard-focused tool. Use the chain beside the width and height fields to keep their aspect ratio during manual edits. The separate sync button in the preview toolbar controls whether the stream size follows the browser.
+The status bar describes the hovered or keyboard-focused tool. Use the chain beside the width and height fields to keep their aspect ratio during manual edits. Settings also has a separate aspect lock for new-source defaults. The sync button in the preview toolbar controls whether the stream size follows the browser.
 
 On launch, both editions reopen the most recently opened or saved project. With no recent project, the app starts in an empty unnamed project. If the recent file is unavailable, it also shows the load error and leaves the file untouched. **Import legacy sources** reads the old `sources.json` into an unnamed project and leaves the original intact. Language, theme, startup settings and recent project information live separately in `%LOCALAPPDATA%\url2spout\workspace-session.json`. The two editions keep cookies and site storage in their own browser profiles (`url2spout/Chromium` and `url2spout/WebView2`), so you may need to sign in once per edition. **Clear browser cache** clears cached resources. Saved source URLs can include private tokens, so treat a shared project file as sensitive.
 
@@ -76,7 +76,7 @@ On launch, both editions reopen the most recently opened or saved project. With 
 
 每个工程路径、每个来源的平移和缩放会自动保存在本机。只改变视角不会出现星号，不会清空重做，退出时也不会提示保存。同步时两侧共用视角，独立时各自记忆。**工程另存为** 将当前视角复制到新路径并切换到副本，此后两份工程的视角可分别调整。另存到其他目录时，本地 HTML 的相对路径会随之调整，仍指向原文件。下次启动会打开最近的工程。**导入旧版来源** 可读取旧的 `sources.json`，原文件会保留。语言、主题和启动偏好独立保存在本机。
 
-底部状态栏显示当前控件的操作提示。宽高右侧的链条用于手动编辑时锁定宽高比；预览工具栏的同步按钮决定流尺寸是否跟随浏览器。发送端名称可在属性面板中复制。
+底部状态栏显示当前控件的操作提示。宽高右侧的链条用于手动编辑时锁定宽高比。设置内的「新来源默认值」有独立的宽高比锁。预览工具栏的同步按钮决定流尺寸是否跟随浏览器。发送端名称可在属性面板中复制。
 
 将鼠标移到来源行可复制来源、开始、暂停或恢复该来源的输出。点击垃圾桶并确认即可删除该来源。
 
