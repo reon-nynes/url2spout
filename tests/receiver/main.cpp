@@ -186,7 +186,8 @@ int main(int argc, char **argv) {
     return 3;
   if (argc == 3 && std::string(argv[2]).starts_with("dual-")) {
     const std::string phase = argv[2];
-    bool square = phase == "dual-square" || phase == "dual-resumed";
+    bool square = phase == "dual-square" || phase == "dual-resumed" ||
+                  phase == "dual-seam";
     unsigned w = square ? 1080 : 640, h = square ? 1080 : 480;
     std::vector<unsigned char> image(w * h * 4);
     auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -206,6 +207,21 @@ int main(int argc, char **argv) {
             sample(w / 10, h * 9 / 10, 0, 0, 255, 255) &&
             sample(w * 9 / 10, h * 9 / 10, 128, 128, 0, 128) &&
             sample(w / 2, h / 2, 0, 0, 0, 0)) {
+          if (phase == "dual-seam") {
+            // Scan through both preview-band joins and all the way to the
+            // first and last texture rows, including premultiplied alpha.
+            for (unsigned y = 0; y < h / 6; ++y) {
+              if (!sample(w / 10, y, 255, 0, 0, 255) ||
+                  !sample(w * 9 / 10, y, 0, 255, 0, 255) ||
+                  !sample(w / 10, h - 1 - y, 0, 0, 255, 255) ||
+                  !sample(w * 9 / 10, h - 1 - y, 128, 128, 0, 128) ||
+                  !sample(w / 2, y, 0, 0, 0, 0) ||
+                  !sample(w / 2, h - 1 - y, 0, 0, 0, 0)) {
+                std::fprintf(stderr, "Unexpected four-corner texture row at edge offset %u\n", y);
+                return 45;
+              }
+            }
+          }
           // With the static fixture, entering Pointer may change every local
           // control and still must leave every byte of the live texture alone.
           if (phase == "dual-pointer-before" || phase == "dual-pointer-active") {

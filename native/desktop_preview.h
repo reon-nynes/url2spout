@@ -2,6 +2,7 @@
 #include "bridge.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <windows.ui.composition.interop.h>
 #include <winrt/Windows.UI.Composition.Desktop.h>
 
@@ -44,9 +45,14 @@ public:
                 h = float(panel.bottom - panel.top);
     const float edge = unit, handle = 5 * unit;
     // Leave egui's one-point outline and its four nine-point handles exposed.
-    const float rects[][4] = {{handle, edge, w - handle, handle},
-                              {edge, handle, w - edge, h - handle},
-                              {handle, h - handle, w - handle, h - edge}};
+    // Each sprite clip is antialiased independently. Across a shared fractional
+    // edge, two partly covered sprites leave the checkerboard showing through.
+    // The panel origin and height are physical integers. Meet at the same pixel
+    // boundary, without overlapping and double-blending translucent content.
+    const float join = std::round(handle);
+    const float rects[][4] = {{handle, edge, w - handle, join},
+                              {edge, join, w - edge, h - join},
+                              {handle, h - join, w - handle, h - edge}};
     for (size_t i = 0; i < bands.size(); ++i) {
       auto &sprite = bands[i];
       auto &b = rects[i];
