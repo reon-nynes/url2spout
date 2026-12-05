@@ -5,6 +5,7 @@ use eframe::egui::{self, Color32, Rect, Response, TextureHandle, Ui, Vec2};
 pub enum RowAction {
     Select(u64),
     Playback(u64),
+    Duplicate(u64),
     Delete(u64),
 }
 
@@ -12,6 +13,7 @@ pub struct RowIcons {
     play: TextureHandle,
     pause: TextureHandle,
     stop: TextureHandle,
+    duplicate: TextureHandle,
     trash: TextureHandle,
 }
 
@@ -34,6 +36,11 @@ impl RowIcons {
                 include_bytes!("../assets/coolicons/pause.png"),
             ),
             stop: load_icon(ctx, "stop", include_bytes!("../assets/coolicons/stop.png")),
+            duplicate: load_icon(
+                ctx,
+                "copy-plus",
+                include_bytes!("../assets/coolicons/copy-plus.png"),
+            ),
             trash: load_icon(
                 ctx,
                 "trash-full",
@@ -44,15 +51,23 @@ impl RowIcons {
 
     pub fn show_status(&self, ui: &mut Ui, l: Language, active: Option<&Active>) {
         let (icon, text, color) = self.source_state(ui, l, active);
-        show_badge(ui, icon, text, color);
+        let galley = ui.painter().layout_no_wrap(
+            text.into(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            color,
+        );
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(16. + 3. + galley.size().x, galley.size().y.max(16.)),
+            egui::Sense::hover(),
+        );
+        paint_status(ui.painter(), rect.left_center(), icon, 16., galley, color);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
     }
 
     pub fn show_live_count(&self, ui: &mut Ui, l: Language, live: usize) {
-        show_badge(
-            ui,
-            &self.play,
-            &format!("{live} {}", l.t("live", "路正在输出")),
+        ui.colored_label(
             appearance::accent(ui.visuals().dark_mode),
+            format!("{live} {}", l.t("live", "路正在输出")),
         );
     }
 
@@ -99,11 +114,14 @@ impl RowIcons {
         let trash_rect =
             Rect::from_center_size(egui::pos2(row.right() - 20., row.center().y), button_size);
         let play_rect = trash_rect.translate(egui::vec2(-30., 0.));
+        let duplicate_rect = play_rect.translate(egui::vec2(-30., 0.));
         let response = ui.interact(row, id, egui::Sense::click());
+        let duplicate = ui.interact(duplicate_rect, id.with("duplicate"), egui::Sense::click());
         let playback = ui.interact(play_rect, id.with("playback"), egui::Sense::click());
         let delete = ui.interact(trash_rect, id.with("delete"), egui::Sense::click());
         let show_actions = ui.rect_contains_pointer(row)
             || response.has_focus()
+            || duplicate.has_focus()
             || playback.has_focus()
             || delete.has_focus();
         let visuals = ui.style().interact_selectable(&response, selected);
@@ -120,7 +138,7 @@ impl RowIcons {
 
         let mut bounds = row.shrink2(egui::vec2(9., 3.));
         if show_actions {
-            bounds.max.x = play_rect.left() - 4.;
+            bounds.max.x = duplicate_rect.left() - 4.;
         }
         let (icon, state, color) = self.source_state(ui, l, active);
         let title = ui.painter().layout_no_wrap(
@@ -128,20 +146,17 @@ impl RowIcons {
             egui::FontId::proportional(15.),
             ui.visuals().strong_text_color(),
         );
-        let mut job = egui::text::LayoutJob::default();
-        job.append(
-            state,
-            0.,
-            egui::TextFormat::simple(egui::FontId::proportional(12.), color),
+        let font = egui::FontId::proportional(12.);
+        let state_text = ui
+            .painter()
+            .layout_no_wrap(state.into(), font.clone(), color);
+        let dimensions = ui.painter().layout_no_wrap(
+            format!("{} × {}", s.canvas.width, s.canvas.height),
+            font,
+            appearance::muted(ui),
         );
-        job.append(
-            &format!("   {} × {}", s.canvas.width, s.canvas.height),
-            0.,
-            egui::TextFormat::simple(egui::FontId::proportional(12.), appearance::muted(ui)),
-        );
-        let details = ui.fonts(|fonts| fonts.layout_job(job));
         let size = 14.;
-        let height = details.size().y.max(size);
+        let height = state_text.size().y.max(dimensions.size().y).max(size);
         let top = bounds.center().y - (title.size().y + height) / 2.;
         let center_y = top + title.size().y + height / 2.;
         let painter = ui
@@ -152,19 +167,18 @@ impl RowIcons {
             title,
             ui.visuals().text_color(),
         );
-        painter.image(
-            icon.id(),
-            Rect::from_center_size(
-                egui::pos2(bounds.left() + size / 2., center_y),
-                Vec2::splat(size),
-            ),
-            Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+        let end = paint_status(
+            &painter,
+            egui::pos2(bounds.left(), center_y),
+            icon,
+            size,
+            state_text,
             color,
         );
         painter.galley(
-            egui::pos2(bounds.left() + size + 3., center_y - details.size().y / 2.),
-            details,
-            ui.visuals().text_color(),
+            egui::pos2(end + 8., center_y - dimensions.mesh_bounds.center().y),
+            dimensions,
+            appearance::muted(ui),
         );
 
         let (icon, label) = match active {
@@ -174,6 +188,7 @@ impl RowIcons {
         };
         if show_actions {
             let dark = ui.visuals().dark_mode;
+            paint_button(ui, &duplicate, &self.duplicate, appearance::accent(dark));
             paint_button(ui, &playback, icon, appearance::accent(dark));
             let delete_color = if dark {
                 Color32::from_rgb(255, 147, 141)
@@ -183,6 +198,36 @@ impl RowIcons {
             paint_button(ui, &delete, &self.trash, delete_color);
         }
         let delete_label = l.t("Delete source", "删除来源");
+        let duplicate_label = l.t("Duplicate source", "复制来源");
+        crate::ui::status_hint(
+            &response,
+            l.t(
+                "Select this source to see its preview and properties.",
+                "选择此来源以查看预览和属性。",
+            ),
+        );
+        crate::ui::status_hint(
+            &duplicate,
+            l.t(
+                "Create a copy of this source with its current settings.",
+                "使用当前设置创建此来源的副本。",
+            ),
+        );
+        crate::ui::status_hint(&playback, label);
+        crate::ui::status_hint(
+            &delete,
+            l.t(
+                "Remove this source from the project.",
+                "从工程中移除此来源。",
+            ),
+        );
+        duplicate.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                format!("{duplicate_label} · {}", s.label),
+            )
+        });
         playback.widget_info(|| {
             egui::WidgetInfo::labeled(
                 egui::WidgetType::Button,
@@ -197,7 +242,9 @@ impl RowIcons {
                 format!("{delete_label} · {}", s.label),
             )
         });
-        if playback.on_hover_text(label).clicked() {
+        if duplicate.on_hover_text(duplicate_label).clicked() {
+            Some(RowAction::Duplicate(s.id))
+        } else if playback.on_hover_text(label).clicked() {
             Some(RowAction::Playback(s.id))
         } else if delete.on_hover_text(delete_label).clicked() {
             Some(RowAction::Delete(s.id))
@@ -230,18 +277,110 @@ fn paint_button(ui: &Ui, response: &Response, texture: &TextureHandle, accent: C
     );
 }
 
-fn show_badge(ui: &mut Ui, icon: &TextureHandle, text: &str, color: Color32) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.;
-        ui.add(egui::Image::new((icon.id(), Vec2::splat(16.))).tint(color));
-        ui.colored_label(color, text);
-    });
+// The font's line box includes uneven space above and below the visible glyphs,
+// particularly with CJK fallback fonts. Align the icon and text by their ink.
+fn paint_status(
+    painter: &egui::Painter,
+    left_center: egui::Pos2,
+    icon: &TextureHandle,
+    size: f32,
+    text: std::sync::Arc<egui::Galley>,
+    color: Color32,
+) -> f32 {
+    painter.image(
+        icon.id(),
+        Rect::from_center_size(left_center + egui::vec2(size / 2., 0.), Vec2::splat(size)),
+        Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+        color,
+    );
+    let x = left_center.x + size + 3.;
+    let end = x + text.size().x;
+    painter.galley(
+        egui::pos2(x, left_center.y - text.mesh_bounds.center().y),
+        text,
+        color,
+    );
+    end
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui::{pos2, vec2, Event, PointerButton, RawInput, Shape};
+    #[test]
+    fn status_icons_follow_visible_glyphs_in_rows_and_badges() {
+        for (language, stopped) in [
+            (Language::English, "Stopped"),
+            (Language::Chinese, "已停止"),
+        ] {
+            let ctx = egui::Context::default();
+            appearance::install(&ctx);
+            let icons = RowIcons::new(&ctx);
+            let source = Source::new(1, "https://one.test", Default::default());
+            let output = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    icons.row(ui, language, &source, None, false);
+                    icons.show_status(ui, language, None);
+                    icons.show_live_count(ui, language, 1);
+                });
+            });
+            let mut centers = Vec::new();
+            let mut glyphs = Vec::new();
+            for shape in output.shapes {
+                match shape.shape {
+                    Shape::Mesh(m) if m.texture_id == icons.stop.id() => {
+                        centers.push(m.calc_bounds().center().y);
+                    }
+                    Shape::Mesh(m) => assert_ne!(m.texture_id, icons.play.id()),
+                    Shape::Text(t) if t.galley.job.text == stopped => {
+                        glyphs.push(t.pos.y + t.galley.mesh_bounds.center().y);
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!((centers.len(), glyphs.len()), (2, 2));
+            for (icon, text) in centers.into_iter().zip(glyphs) {
+                assert!((icon - text).abs() <= 0.5);
+            }
+        }
+    }
+
+    #[test]
+    fn focused_duplicate_button_accepts_enter_without_pointer_hover() {
+        let ctx = egui::Context::default();
+        let icons = RowIcons::new(&ctx);
+        let source = Source::new(8, "https://other.test", Default::default());
+        let frame = |events, focus| {
+            let mut action = None;
+            let _ = ctx.run(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if focus {
+                            let id = ui
+                                .make_persistent_id(("source-row", source.id))
+                                .with("duplicate");
+                            ui.memory_mut(|m| m.request_focus(id));
+                        }
+                        action = icons.row(ui, Language::English, &source, None, false);
+                    });
+                },
+            );
+            action
+        };
+        frame(vec![], true);
+        let key = Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        assert_eq!(frame(vec![key], false), Some(RowAction::Duplicate(8)));
+    }
 
     #[test]
     fn diagnostics_keep_their_labels_and_colors_with_playback_icons() {
@@ -367,6 +506,7 @@ mod tests {
             (action, textures)
         };
         let playback = pos2(182., 89.);
+        let duplicate = pos2(152., 89.);
         let trash = pos2(212., 89.);
         let outside = pos2(120., 176.);
         let away = || vec![Event::PointerMoved(outside)];
@@ -382,11 +522,18 @@ mod tests {
             let (_, shown) = frame(vec![Event::PointerMoved(playback)], state);
             assert_eq!(
                 shown,
-                [icons.stop.id(), status.id(), action.id(), icons.trash.id()]
+                [
+                    icons.stop.id(),
+                    status.id(),
+                    icons.duplicate.id(),
+                    action.id(),
+                    icons.trash.id()
+                ]
             );
         }
         for (pos, expected) in [
             (playback, RowAction::Playback(2)),
+            (duplicate, RowAction::Duplicate(2)),
             (trash, RowAction::Delete(2)),
             (pos2(40., 89.), RowAction::Select(2)),
         ] {

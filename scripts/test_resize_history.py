@@ -78,7 +78,7 @@ def snapshot(tag, who, color):
 
 
 def edit_below(label):
-    n = control(hwnd, label)
+    n = control(hwnd, label, "Text" if label == "URL or local file" else None)
     x, y = client_point(hwnd, n)
     click(x / scale, y / scale + 24)
 

@@ -34,6 +34,37 @@ use std::{
 };
 
 const COMPACT_WIDTH: f32 = 1060.;
+
+// Controls report help while they are drawn. The status panel reserves its
+// space first, then paints the winning hint after the workspace is laid out.
+fn status_id() -> egui::Id {
+    egui::Id::new("workspace-action-hint")
+}
+
+pub(crate) fn status_hint(response: &egui::Response, text: &str) {
+    let hover = response.contains_pointer();
+    if !hover && !response.has_focus() {
+        return;
+    }
+    response.ctx.data_mut(|data| {
+        if hover
+            || data
+                .get_temp::<(bool, String)>(status_id())
+                .is_none_or(|old| !old.0)
+        {
+            data.insert_temp(status_id(), (hover, text.to_owned()));
+        }
+    });
+}
+trait ActionHint {
+    fn action_hint(self, hint: &str) -> Self;
+}
+impl ActionHint for egui::Response {
+    fn action_hint(self, hint: &str) -> Self {
+        status_hint(&self, hint);
+        self
+    }
+}
 pub fn run(api: &'static Api) -> i32 {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -121,6 +152,7 @@ struct App {
     runtime: Runtime,
     selected: Option<u64>,
     drafts: BTreeMap<u64, Source>,
+    aspect_locks: BTreeMap<String, [Option<AspectLock>; 2]>,
     history: History,
     adding: bool,
     new_address: String,
@@ -197,6 +229,7 @@ impl App {
             },
             selected: None,
             drafts: BTreeMap::new(),
+            aspect_locks: BTreeMap::new(),
             history: History::default(),
             adding: false,
             new_address: String::new(),
@@ -222,10 +255,19 @@ impl App {
             next_stats: Instant::now(),
         };
         app.init_tray(ctx);
-        if let Some(path) = recent {
-            app.open_selection(Some(path), false, ctx);
-        }
+        app.start_project(recent, ctx);
         app
+    }
+    fn start_project(&mut self, recent: Option<PathBuf>, ctx: &egui::Context) {
+        // An unsaved project has no file and does not replace the recent path.
+        // Start with it so even a missing recent file leaves an editable workspace.
+        match ProjectDoc::new_unnamed() {
+            Ok(doc) => self.session = ProjectSession::active(doc, None),
+            Err(e) => self.notice = e,
+        }
+        if recent.is_some() {
+            self.open_selection(recent, false, ctx);
+        }
     }
     fn init_tray(&mut self, ctx: &egui::Context) {
         if self.tray.is_none() {
@@ -460,52 +502,90 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("url2spout").size(21.).strong());
                     ui.separator();
-                    ui.colored_label(appearance::muted(ui), l.t("Browser sources", "浏览器来源"));
                     self.project_tools(ui, ctx);
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    ui.separator();
+                    let paused = self.runtime.active.values().any(|a| a.paused);
+                    if self
+                        .chrome
+                        .button(
+                            ui,
+                            if paused { "play" } else { "pause" },
+                            if paused {
+                                l.t("Resume all", "全部恢复")
+                            } else {
+                                l.t("Pause all", "全部暂停")
+                            },
+                            if paused {
+                                l.t("Resume all paused outputs", "恢复所有已暂停的输出")
+                            } else {
+                                l.t("Pause all running outputs", "暂停所有正在运行的输出")
+                            },
+                            false,
+                            !self.runtime.active.is_empty(),
+                        )
+                        .clicked()
+                    {
+                        self.toggle_all_paused();
+                    }
+                    for (dir, icon, action, chord) in [
+                        (Direction::Undo, "undo", l.t("Undo", "撤销"), "Ctrl+Z"),
+                        (Direction::Redo, "redo", l.t("Redo", "重做"), "Ctrl+Y"),
+                    ] {
+                        let entry = self.history.peek(dir);
+                        let target = entry.map(|e| {
+                            let (id, fallback) = e.target();
+                            self.session
+                                .doc
+                                .sources
+                                .iter()
+                                .find(|s| s.id == id)
+                                .map_or(fallback, |s| s.label.as_str())
+                        });
+                        let hint = target.map_or_else(
+                            || format!("{action} ({chord})"),
+                            |label| format!("{action} {label} ({chord})"),
+                        );
+                        let enabled = entry.is_some()
+                            && !self.history_modal(ctx)
+                            && self.transform.pending_size().is_none()
+                            && !editing_text(ctx);
+                        if self
+                            .chrome
+                            .button(ui, icon, action, &hint, false, enabled)
+                            .clicked()
+                        {
+                            self.run_history(dir);
+                        }
+                    }
+                    if self
+                        .chrome
+                        .button(
+                            ui,
+                            "settings",
+                            l.t("Settings", "设置"),
+                            l.t("Open application and output settings", "打开应用与输出设置"),
+                            false,
+                            true,
+                        )
+                        .clicked()
+                    {
+                        self.settings = true;
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(l.t("Settings", "设置")).clicked() {
-                            self.settings = true;
-                        }
-                        for (dir, action, chord) in [
-                            (Direction::Redo, l.t("Redo", "重做"), "Ctrl+Y"),
-                            (Direction::Undo, l.t("Undo", "撤销"), "Ctrl+Z"),
-                        ] {
-                            let entry = self.history.peek(dir);
-                            let label = entry.map(|e| {
-                                let (id, fallback) = e.target();
-                                self.session
-                                    .doc
-                                    .sources
-                                    .iter()
-                                    .find(|s| s.id == id)
-                                    .map_or(fallback, |s| s.label.as_str())
-                            });
-                            let hint = label.map_or_else(
-                                || format!("{action} ({chord})"),
-                                |label| format!("{action} {label} ({chord})"),
-                            );
-                            let enabled = entry.is_some()
-                                && !self.history_modal(ctx)
-                                && self.transform.pending_size().is_none()
-                                && !editing_text(ctx);
-                            let response = ui.add_enabled(enabled, egui::Button::new(action));
-                            if response.on_hover_text(hint).clicked() {
-                                self.run_history(dir);
-                            }
-                        }
-                        let paused = self.runtime.active.values().any(|a| a.paused);
-                        if ui
-                            .add_enabled(
-                                !self.runtime.active.is_empty(),
-                                egui::Button::new(if paused {
-                                    l.t("Resume all", "全部恢复")
-                                } else {
-                                    l.t("Pause all", "全部暂停")
-                                }),
+                        if self
+                            .chrome
+                            .button(
+                                ui,
+                                "power",
+                                l.t("Quit application", "彻底退出"),
+                                l.t("Stop all outputs and quit", "停止全部输出并退出"),
+                                false,
+                                true,
                             )
                             .clicked()
                         {
-                            self.toggle_all_paused();
+                            self.quit(ctx);
                         }
                     });
                 });
@@ -537,13 +617,18 @@ impl App {
                     );
                 });
                 ui.add_space(5.);
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 30.],
-                        egui::Button::new(l.t("+  Add source", "+  添加来源")),
-                    )
-                    .clicked()
-                {
+                let add = ui.add_sized(
+                    [ui.available_width(), 30.],
+                    egui::Button::new(l.t("+  Add source", "+  添加来源")),
+                );
+                status_hint(
+                    &add,
+                    l.t(
+                        "Add a web page or local HTML file as a source.",
+                        "添加网页或本地 HTML 文件作为来源。",
+                    ),
+                );
+                if add.clicked() {
                     self.new_address.clear();
                     self.adding = true;
                 }
@@ -586,6 +671,11 @@ impl App {
                         }
                     }
                     Some(RowAction::Delete(id)) => self.delete_target = Some(id),
+                    Some(RowAction::Duplicate(id)) => {
+                        if let Some(copy) = self.session.doc.duplicate(id) {
+                            self.record_insertion(copy);
+                        }
+                    }
                     None => {}
                 }
             });
@@ -628,23 +718,11 @@ impl App {
         let mut closed = false;
         ui.horizontal(|ui| {
             ui.strong(l.t("Properties", "属性"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if compact {
+            if compact {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     closed = chrome::close_button(ui, &self.chrome, l).clicked();
-                }
-                ui.menu_button(l.t("Actions", "操作"), |ui| {
-                    if ui.button(l.t("Duplicate", "复制来源")).clicked() {
-                        if let Some(copy) = self.session.doc.duplicate(id) {
-                            self.record_insertion(copy);
-                        }
-                        ui.close_menu();
-                    }
-                    if ui.button(l.t("Delete…", "删除…")).clicked() {
-                        self.delete_target = Some(id);
-                        ui.close_menu();
-                    }
                 });
-            });
+            }
         });
         ui.separator();
         let changed = self
@@ -657,36 +735,69 @@ impl App {
             let text = RichText::new(l.t("Apply changes", "应用更改"))
                 .strong()
                 .color(ui.visuals().extreme_bg_color);
-            if ui
-                .add_enabled(
-                    changed,
-                    egui::Button::new(text)
-                        .fill(color)
-                        .min_size(egui::vec2(ui.available_width(), 32.)),
-                )
-                .clicked()
-            {
+            let apply = ui.add_enabled(
+                changed,
+                egui::Button::new(text)
+                    .fill(color)
+                    .min_size(egui::vec2(ui.available_width(), 32.)),
+            );
+            status_hint(
+                &apply,
+                l.t(
+                    "Apply these property changes to the selected source.",
+                    "将属性更改应用到所选来源。",
+                ),
+            );
+            if apply.clicked() {
                 self.apply();
             }
         });
-        let Some(draft) = self.selected.and_then(|id| self.drafts.get_mut(&id)) else {
+        let Some(draft) = self.drafts.get_mut(&id) else {
             return closed;
         };
+        let active_name = self.runtime.active.get(&id).map(|a| a.stats.name());
+        let configured_name = self
+            .session
+            .doc
+            .sources
+            .iter()
+            .find(|s| s.id == id)
+            .map_or("", |s| s.name.trim());
+        let copy_name = active_name.as_deref().unwrap_or(configured_name);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add_space(6.);
                 ui.strong(l.t("Web page", "网页"));
-                field(ui, l.t("Display name", "显示名称"), &mut draft.label);
-                field(
+                let label = field(ui, l.t("Display name", "显示名称"), &mut draft.label);
+                status_hint(
+                    &label,
+                    l.t(
+                        "Name this source in the project list.",
+                        "设置工程来源列表中显示的名称。",
+                    ),
+                );
+                let address = field(
                     ui,
                     l.t("URL or local file", "网址或本地文件"),
                     &mut draft.address,
                 );
-                if ui
-                    .small_button(l.t("Choose HTML file…", "选择 HTML 文件…"))
-                    .clicked()
-                {
+                status_hint(
+                    &address,
+                    l.t(
+                        "Enter the web address or file path for this source.",
+                        "输入此来源的网址或文件路径。",
+                    ),
+                );
+                let choose = ui.small_button(l.t("Choose HTML file…", "选择 HTML 文件…"));
+                status_hint(
+                    &choose,
+                    l.t(
+                        "Browse for a local HTML page to display.",
+                        "浏览并选择要显示的本地 HTML 网页。",
+                    ),
+                );
+                if choose.clicked() {
                     if let Some(p) = html_file(l) {
                         draft.address = p;
                     }
@@ -694,41 +805,111 @@ impl App {
                 ui.add_space(6.);
                 ui.separator();
                 ui.strong(l.t("Output", "输出"));
-                field(
-                    ui,
+                let sender_label = ui.colored_label(
+                    appearance::muted(ui),
                     l.t("Spout sender name", "Spout 发送端名称"),
-                    &mut draft.name,
                 );
+                ui.horizontal(|ui| {
+                    let edit_width =
+                        (ui.available_width() - 28. - ui.spacing().item_spacing.x).max(1.);
+                    let edit = ui
+                        .add_sized(
+                            [edit_width, 24.],
+                            egui::TextEdit::singleline(&mut draft.name),
+                        )
+                        .labelled_by(sender_label.id);
+                    status_hint(
+                        &edit,
+                        l.t(
+                            "Set the sender name to use when changes are applied.",
+                            "设置应用更改后使用的发送端名称。",
+                        ),
+                    );
+                    let hint = if active_name.is_some() && copy_name.is_empty() {
+                        l.t(
+                            "Waiting for Spout to report the active sender name.",
+                            "正在等候 Spout 返回实际发送端名称。",
+                        )
+                    } else if active_name.is_some() {
+                        l.t(
+                            "Copy the registered sender name for use in a Spout receiver.",
+                            "复制已注册的发送端名称，以便在 Spout 接收端中使用。",
+                        )
+                    } else {
+                        l.t(
+                            "Copy the configured sender name for this stopped source.",
+                            "复制此已停止来源的已配置发送端名称。",
+                        )
+                    };
+                    if self
+                        .chrome
+                        .button(
+                            ui,
+                            "copy-alt-1",
+                            l.t("Copy sender name", "复制发送端名称"),
+                            hint,
+                            false,
+                            !copy_name.is_empty(),
+                        )
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(copy_name.to_owned());
+                    }
+                });
+                ui.add_space(5.);
                 let browser = self.tool.view() == OutputView::Browser;
                 ui.strong(if browser {
                     l.t("Browser dimensions", "浏览器尺寸")
                 } else {
                     l.t("Stream dimensions", "流尺寸")
                 });
-                if browser {
-                    canvas(ui, &mut draft.canvas, l);
+                let lock = &mut self.aspect_locks.entry(draft.key.clone()).or_default()
+                    [usize::from(!browser)];
+                let (w, h) = if browser {
+                    (&mut draft.canvas.width, &mut draft.canvas.height)
                 } else {
-                    dimensions(
-                        ui,
-                        &mut draft.stream_size.width,
-                        &mut draft.stream_size.height,
-                        l,
-                    );
+                    (&mut draft.stream_size.width, &mut draft.stream_size.height)
+                };
+                dimensions(ui, w, h, l, Some((lock, &self.chrome)));
+                if browser {
+                    frame_settings(ui, &mut draft.canvas, l, appearance::muted(ui));
                 }
                 ui.separator();
-                egui::CollapsingHeader::new(l.t("Custom CSS", "自定义 CSS"))
+                let css_header = egui::CollapsingHeader::new(l.t("Custom CSS", "自定义 CSS"))
                     .id_salt("source-css")
                     .show(ui, |ui| {
-                        ui.add(
+                        let editor = ui.add(
                             egui::TextEdit::multiline(&mut draft.css)
                                 .desired_width(f32::INFINITY)
                                 .desired_rows(5)
                                 .code_editor(),
                         );
-                        if ui.small_button(l.t("Clear CSS", "清除 CSS")).clicked() {
+                        status_hint(
+                            &editor,
+                            l.t(
+                                "Edit the CSS that will be applied to this page.",
+                                "编辑要应用到此网页的 CSS。",
+                            ),
+                        );
+                        let clear = ui.small_button(l.t("Clear CSS", "清除 CSS"));
+                        status_hint(
+                            &clear,
+                            l.t(
+                                "Remove this source’s custom CSS from the draft.",
+                                "从草稿中移除此来源的自定义 CSS。",
+                            ),
+                        );
+                        if clear.clicked() {
                             draft.css.clear();
                         }
                     });
+                status_hint(
+                    &css_header.header_response,
+                    l.t(
+                        "Show or hide this page’s custom CSS.",
+                        "显示或隐藏此网页的自定义 CSS。",
+                    ),
+                );
             });
         closed
     }
@@ -747,10 +928,9 @@ impl App {
                     .cloned()
                 else {
                     ui.centered_and_justified(|ui| {
-                        if ui
-                            .button(l.t("Add your first web source", "添加第一个网页来源"))
-                            .clicked()
-                        {
+                        let add = ui.button(l.t("Add your first web source", "添加第一个网页来源"));
+                        status_hint(&add, l.t("Add a web address or a local HTML file.", "添加网页地址或本地 HTML 文件。"));
+                        if add.clicked() {
                             self.adding = true;
                         }
                     });
@@ -772,13 +952,21 @@ impl App {
                             )
                             .fill(appearance::accent(ui.visuals().dark_mode))
                         };
-                        if ui.add(button).clicked() {
+                        let output = ui.add(button);
+                        status_hint(&output, if running {
+                            l.t("Stop sending this source to Spout.", "停止向 Spout 发送此来源。")
+                        } else {
+                            l.t("Start sending this source to Spout.", "开始向 Spout 发送此来源。")
+                        });
+                        if output.clicked() {
                             self.toggle(s.id);
                         }
-                        if ctx.screen_rect().width() < COMPACT_WIDTH
-                            && ui.button(l.t("Properties", "属性")).clicked()
-                        {
-                            self.properties = !self.properties;
+                        if ctx.screen_rect().width() < COMPACT_WIDTH {
+                            let properties = ui.button(l.t("Properties", "属性"));
+                            status_hint(&properties, l.t("Show or hide this source’s properties.", "显示或隐藏此来源的属性。"));
+                            if properties.clicked() {
+                                self.properties = !self.properties;
+                            }
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.add(
@@ -808,49 +996,20 @@ impl App {
                 ui.add_space(4.);
                 ui.separator();
                 self.output_toolbar(ui, &s);
-                ui.horizontal(|ui| {
-                    if self.tool == ToolMode::BrowserPointer {
+                if self.tool == ToolMode::BrowserPointer {
+                    ui.horizontal(|ui| {
                         ui.colored_label(
                             appearance::accent(ui.visuals().dark_mode),
                             l.t("Interacting with page", "正在与网页交互"),
                         );
-                        if ui
-                            .small_button(l.t("Exit", "退出"))
-                            .on_hover_text(l.t("Return to Main (Esc)", "返回主工具（Esc）"))
-                            .clicked()
-                        {
+                        let exit = ui.small_button(l.t("Exit", "退出"));
+                        let hint = l.t("Return to Main (Esc)", "返回主工具（Esc）");
+                        status_hint(&exit, hint);
+                        if exit.on_hover_text(hint).clicked() {
                             self.set_tool(ToolMode::BrowserMain);
                         }
-                    } else {
-                        ui.small(if s.sizes_linked {
-                            l.t("Sizes linked", "尺寸已同步")
-                        } else {
-                            l.t("Independent sizes", "尺寸独立")
-                        });
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = if self.config.energy_saving {
-                            l.t("Show preview", "显示预览")
-                        } else {
-                            l.t("Hide preview", "隐藏预览")
-                        };
-                        if ui.small_button(label).clicked() {
-                            self.config.energy_saving = !self.config.energy_saving;
-                            self.preview = None;
-                            self.last_preview = None;
-                            self.schedule_workspace();
-                        }
-                        if ui
-                            .add_enabled(
-                                self.runtime.active.contains_key(&s.id),
-                                egui::Button::new(l.t("Reload", "重新加载")).small(),
-                            )
-                            .clicked()
-                        {
-                            (self.runtime.api.reload)(s.id);
-                        }
                     });
-                });
+                }
                 let view = self.tool.view();
                 let size = match view {
                     OutputView::Browser => s.browser_size(),
@@ -859,33 +1018,6 @@ impl App {
                 let mut pose = self.pose(&s);
                 let old_pose = pose;
                 let active = self.runtime.active.get(&s.id);
-                let name = active
-                    .map(|a| a.stats.name())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| s.name.clone());
-                egui::TopBottomPanel::bottom("sender-name").show_inside(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(
-                            appearance::muted(ui),
-                            l.t("Spout sender", "Spout 发送端"),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button(l.t("Copy name", "复制名称")).clicked() {
-                                ctx.copy_text(name.clone());
-                            }
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(RichText::new(&name).monospace())
-                                            .truncate(),
-                                    )
-                                    .on_hover_text(&name);
-                                },
-                            );
-                        });
-                    });
-                });
                 if let Some(a) = active {
                     let error = a.stats.error();
                     if !error.is_empty() {
@@ -915,6 +1047,37 @@ impl App {
                         self.transform.interact(ui, s.id, area, size, &mut pose)
                     }
                 };
+                if !blocked {
+                    let widget = ui.id().with(("output-transform", s.id));
+                    if let Some(response) = ctx.read_response(widget) {
+                        let clip = area.intersect(ui.clip_rect());
+                        let handle = ctx.pointer_hover_pos().is_some_and(|p| {
+                            transform::visible_handle_at(rect, clip, p).is_some()
+                        });
+                        let hint = if handle || self.transform.pending_size().is_some() {
+                            l.t(
+                                "Drag this corner to resize. Hold Shift to keep proportions. Press Esc to cancel.",
+                                "拖动角点调整尺寸，按住 Shift 保持宽高比，按 Esc 取消。",
+                            )
+                        } else if self.tool == ToolMode::BrowserPointer {
+                            l.t(
+                                "Click, type or scroll in the page. Press Esc to return to Main.",
+                                "在网页中点击、输入或滚动。按 Esc 返回主工具。",
+                            )
+                        } else if view == OutputView::Stream {
+                            l.t(
+                                "Spout stream preview. Drag to pan or scroll to zoom. Resizing the stream makes its dimensions independent.",
+                                "Spout 流输出预览。拖动平移，滚轮缩放。调整流输出尺寸后，其尺寸将独立。",
+                            )
+                        } else {
+                            l.t(
+                                "Browser preview. Drag to pan, scroll to zoom, or drag a corner to resize the page.",
+                                "浏览器预览。拖动平移，滚轮缩放，拖动角点调整网页尺寸。",
+                            )
+                        };
+                        status_hint(&response, hint);
+                    }
+                }
                 let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
                 let can_preview = self.can_preview(s.id, minimized);
                 if self
@@ -1160,74 +1323,16 @@ impl App {
             let mut open = true;
             egui::Window::new(l.t("Settings", "设置"))
                 .id("global-settings".into())
-                .vscroll(true)
                 .title_bar(false)
                 .show(ctx, |ui| {
                     if chrome::window_heading(ui, &self.chrome, l, l.t("Settings", "设置")) {
                         open = false;
                     }
-                    ui.horizontal(|ui| {
-                        ui.label(l.t("Language", "语言"));
-                        ui.selectable_value(
-                            &mut self.config.language,
-                            Language::English,
-                            "English",
-                        );
-                        ui.selectable_value(
-                            &mut self.config.language,
-                            Language::Chinese,
-                            "简体中文",
-                        );
-                    });
-                    ui.checkbox(&mut self.config.dark, l.t("Dark theme", "深色主题"));
-                    ui.separator();
-                    ui.strong(l.t("Startup and output", "启动与输出"));
-                    ui.checkbox(
-                        &mut self.config.autostart,
-                        l.t(
-                            "Restart previously active sources on launch",
-                            "启动时恢复上次运行的来源",
-                        ),
-                    );
-
-                    ui.checkbox(
-                        &mut self.config.energy_saving,
-                        l.t("Disable preview to save resources", "关闭预览以节省资源"),
-                    );
-                    ui.label(l.t(
-                        "Closing the window keeps outputs running in the system tray.",
-                        "关闭窗口后，应用会继续在系统托盘中输出。",
-                    ));
-
-                    ui.separator();
-                    if self.session.active {
-                        ui.checkbox(
-                            &mut self.session.doc.transparent,
-                            l.t("Force transparent page background", "强制网页背景透明"),
-                        );
-                        ui.strong(l.t("New-source defaults", "新来源默认值"));
-                        canvas(ui, &mut self.session.doc.defaults, l);
-                    } else {
-                        ui.label(l.t(
-                            "Create or open a project to change its output settings.",
-                            "新建或打开工程后，即可更改其输出设置。",
-                        ));
-                    }
-                    ui.separator();
-                    if ui
-                        .button(l.t("Clear browser cache", "清除浏览器缓存"))
-                        .clicked()
-                    {
-                        self.notice = if (self.runtime.api.clear_cache)() != 0 {
-                            "Browser cache cleared.".into()
-                        } else {
-                            "Cache clearing timed out.".into()
-                        };
-                    }
-                    self.import_button(ui, ctx);
-                    if ui.button(l.t("Quit application", "彻底退出")).clicked() {
-                        self.quit(ctx);
-                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("settings-body")
+                        .max_height(ui.available_height())
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| self.settings_fields(ui, ctx));
                 });
             self.settings = open;
             if self.config != before || self.session.doc.transparent != was_transparent {
@@ -1249,6 +1354,88 @@ impl App {
                 }
                 self.schedule_workspace();
             }
+        }
+    }
+
+    fn settings_fields(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let l = self.config.language;
+        ui.horizontal(|ui| {
+            ui.label(l.t("Language", "语言"));
+            ui.selectable_value(&mut self.config.language, Language::English, "English");
+            ui.selectable_value(&mut self.config.language, Language::Chinese, "简体中文");
+        });
+        ui.checkbox(&mut self.config.dark, l.t("Dark theme", "深色主题"))
+            .action_hint(l.t(
+                "Switch between the dark and light themes.",
+                "切换深色与浅色主题。",
+            ));
+        ui.separator();
+        ui.strong(l.t("Startup and output", "启动与输出"));
+        ui.checkbox(
+            &mut self.config.autostart,
+            l.t(
+                "Restart previously active sources on launch",
+                "启动时恢复上次运行的来源",
+            ),
+        )
+        .action_hint(l.t(
+            "Restore sources that were running when this project closed.",
+            "打开工程时恢复上次正在运行的来源。",
+        ));
+
+        ui.checkbox(
+            &mut self.config.energy_saving,
+            l.t("Disable preview to save resources", "关闭预览以节省资源"),
+        )
+        .action_hint(l.t(
+            "Hide the local preview while Spout outputs keep running.",
+            "隐藏本地预览；Spout 输出继续运行。",
+        ));
+        ui.label(l.t(
+            "Closing the window keeps outputs running in the system tray.",
+            "关闭窗口后，应用会继续在系统托盘中输出。",
+        ));
+
+        ui.separator();
+        if self.session.active {
+            ui.checkbox(
+                &mut self.session.doc.transparent,
+                l.t("Force transparent page background", "强制网页背景透明"),
+            )
+            .action_hint(l.t(
+                "Override the page background with transparency.",
+                "将网页背景设为透明。",
+            ));
+            ui.strong(l.t("New-source defaults", "新来源默认值"));
+            canvas(ui, &mut self.session.doc.defaults, l);
+        } else {
+            ui.label(l.t(
+                "Create or open a project to change its output settings.",
+                "新建或打开工程后，即可更改其输出设置。",
+            ));
+        }
+        ui.separator();
+        if ui
+            .button(l.t("Clear browser cache", "清除浏览器缓存"))
+            .action_hint(l.t(
+                "Clear cached browser resources for this edition.",
+                "清除此版本的浏览器资源缓存。",
+            ))
+            .clicked()
+        {
+            self.notice = if (self.runtime.api.clear_cache)() != 0 {
+                "Browser cache cleared.".into()
+            } else {
+                "Cache clearing timed out.".into()
+            };
+        }
+        self.import_button(ui, ctx);
+        if ui
+            .button(l.t("Quit application", "彻底退出"))
+            .action_hint(l.t("Stop all outputs and quit.", "停止全部输出并退出。"))
+            .clicked()
+        {
+            self.quit(ctx);
         }
     }
 
@@ -1375,18 +1562,22 @@ impl eframe::App for App {
         ) {
             self.run_history(dir);
         }
-        if self.session.pending.is_some() {
-            self.release_input();
-            if let Some((id, _)) = self.placed.take() {
-                (self.runtime.api.detach_preview)(id);
-            }
-            self.project_prompt(ctx);
-            return;
+        ctx.data_mut(|data| data.remove::<(bool, String)>(status_id()));
+        if self.session.pending.is_none() {
+            self.top(ctx);
         }
-        self.top(ctx);
+        let mut hint_slot = None;
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let l = self.config.language;
+            let l = self.config.language;
+            if !self.notice.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(l.diagnostic(&self.notice).as_ref());
+                    if ui.small_button(l.t("Dismiss", "关闭提示")).clicked() {
+                        self.notice.clear();
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
                 let live = self
                     .runtime
                     .active
@@ -1394,35 +1585,36 @@ impl eframe::App for App {
                     .filter(|a| !a.paused && a.stats.failed == 0 && a.stats.frames > 0)
                     .count();
                 self.row_icons.show_live_count(ui, l, live);
+                let details = self
+                    .selected
+                    .and_then(|id| self.runtime.active.get(&id))
+                    .filter(|a| a.stats.frames > 0)
+                    .map(|a| {
+                        format!(
+                            "{} · {} {}",
+                            if a.stats.path == 1 {
+                                "D3D11"
+                            } else {
+                                l.t("Pixel buffer", "像素缓冲")
+                            },
+                            l.t("Frames", "帧数"),
+                            a.stats.frames
+                        )
+                    });
+                let spout = ui.colored_label(appearance::muted(ui), "Spout2");
+                let help = details
+                    .as_deref()
+                    .unwrap_or(l.t("Spout video output", "Spout 视频输出"));
+                status_hint(&spout, help);
+                spout.on_hover_text(help);
                 ui.separator();
-                ui.colored_label(appearance::muted(ui), "Spout2");
-                if let Some(active) = self.selected.and_then(|id| self.runtime.active.get(&id)) {
-                    if active.stats.frames > 0 {
-                        ui.separator();
-                        ui.label(if active.stats.path == 1 {
-                            "D3D11"
-                        } else {
-                            l.t("Pixel buffer", "像素缓冲")
-                        });
-                        ui.monospace(format!("{} {}", l.t("Frames", "帧数"), active.stats.frames));
-                    }
-                }
-                if !self.notice.is_empty() {
-                    ui.separator();
-                    ui.label(l.diagnostic(&self.notice).as_ref());
-                    if ui.small_button(l.t("Dismiss", "关闭提示")).clicked() {
-                        self.notice.clear();
-                    }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button(l.t("Quit application", "彻底退出"))
-                        .on_hover_text(l.t("Stop all outputs and quit", "停止全部输出并退出"))
-                        .clicked()
-                    {
-                        self.quit(ctx);
-                    }
-                });
+                hint_slot = Some(
+                    ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(ui.available_rect_before_wrap())
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    ),
+                );
             });
         });
         if self.session.pending.is_some() {
@@ -1439,6 +1631,19 @@ impl eframe::App for App {
         } else {
             self.home(ctx);
             self.dialogs(ctx);
+        }
+        if let Some(mut slot) = hint_slot {
+            let hint = ctx.data(|d| d.get_temp::<(bool, String)>(status_id()));
+            let text = hint.as_ref().map(|(_, s)| s.as_str()).unwrap_or_else(|| {
+                self.config.language.t(
+                    "Hover over a tool or control for help",
+                    "将鼠标移到工具或控件上查看操作提示",
+                )
+            });
+            slot.add(
+                egui::Label::new(RichText::new(text).color(appearance::muted(&slot))).truncate(),
+            )
+            .on_hover_text(text);
         }
         if self.history_modal(ctx)
             || ctx.memory(|m| m.any_popup_open())
@@ -1470,10 +1675,13 @@ fn physical_rect(r: egui::Rect, px: f32) -> crate::native::PreviewRect {
         (r.bottom() * px).round() as _,
     )
 }
-fn field(ui: &mut egui::Ui, name: &str, value: &mut String) {
-    ui.colored_label(appearance::muted(ui), name);
-    ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY));
+fn field(ui: &mut egui::Ui, name: &str, value: &mut String) -> egui::Response {
+    let label = ui.colored_label(appearance::muted(ui), name);
+    let edit = ui
+        .add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY))
+        .labelled_by(label.id);
     ui.add_space(5.);
+    edit
 }
 fn html_file(l: Language) -> Option<String> {
     rfd::FileDialog::new()
@@ -1483,18 +1691,114 @@ fn html_file(l: Language) -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 fn canvas(ui: &mut egui::Ui, c: &mut Canvas, l: Language) {
-    dimensions(ui, &mut c.width, &mut c.height, l);
+    dimensions(ui, &mut c.width, &mut c.height, l, None);
     let hint = appearance::muted(ui);
     frame_settings(ui, c, l, hint);
 }
-fn dimensions(ui: &mut egui::Ui, width: &mut u32, height: &mut u32, l: Language) {
+#[derive(Clone, Copy)]
+struct AspectLock {
+    original: [u32; 2],
+    last: [u32; 2],
+}
+
+impl AspectLock {
+    fn new(size: [u32; 2]) -> Self {
+        Self {
+            original: size,
+            last: size,
+        }
+    }
+
+    // A preset, preview resize, or undo may have replaced the draft dimensions.
+    fn observe(&mut self, size: [u32; 2]) {
+        if self.last != size {
+            *self = Self::new(size);
+        }
+    }
+
+    fn edit(&mut self, axis: usize, value: u32) -> [u32; 2] {
+        let [w, h] = self.original.map(f64::from);
+        let factor = (f64::from(value) / f64::from(self.original[axis]))
+            .clamp(1. / w.min(h), 8192. / w.max(h));
+        self.last = [w, h].map(|v| (v * factor).round() as u32);
+        self.last
+    }
+}
+
+fn dimensions(
+    ui: &mut egui::Ui,
+    width: &mut u32,
+    height: &mut u32,
+    l: Language,
+    controls: Option<(&mut Option<AspectLock>, &chrome::Icons)>,
+) {
     let hint = appearance::muted(ui);
-    ui.columns(2, |col| {
-        col[0].colored_label(hint, l.t("Width", "宽度"));
-        col[0].add(egui::DragValue::new(width).range(1..=8192).suffix(" px"));
-        col[1].colored_label(hint, l.t("Height", "高度"));
-        col[1].add(egui::DragValue::new(height).range(1..=8192).suffix(" px"));
-    });
+    let gap = ui.spacing().item_spacing.x;
+    let button_space = if controls.is_some() { 28. + gap } else { 0. };
+    let field_width = ((ui.available_width() - gap - button_space) / 2.).max(1.);
+    let mut size = [*width, *height];
+    let mut unlocked = None;
+    let (lock, icons) = match controls {
+        Some((lock, icons)) => (lock, Some(icons)),
+        None => (&mut unlocked, None),
+    };
+    if let Some(ratio) = lock {
+        ratio.observe(size);
+    }
+    let before = size;
+    egui::Grid::new("manual-dimensions")
+        .min_col_width(0.)
+        .show(ui, |ui| {
+            let labels = [l.t("Width", "宽度"), l.t("Height", "高度")]
+                .map(|text| ui.colored_label(hint, text).id);
+            ui.end_row();
+            for (axis, value) in size.iter_mut().enumerate() {
+                let edit = ui
+                    .add_sized(
+                        [field_width, 24.],
+                        egui::DragValue::new(value).range(1..=8192).suffix(" px"),
+                    )
+                    .labelled_by(labels[axis]);
+                status_hint(
+                    &edit,
+                    l.t(
+                        "Drag to resize, or click to enter a pixel value.",
+                        "拖动以调整尺寸，或点击输入像素值。",
+                    ),
+                );
+            }
+            if let Some(icons) = icons {
+                let locked = lock.is_some();
+                let label = if locked {
+                    l.t("Unlock aspect ratio", "解锁宽高比")
+                } else {
+                    l.t("Lock aspect ratio", "锁定宽高比")
+                };
+                let help = if locked {
+                    l.t(
+                        "Edit width and height independently.",
+                        "分别编辑宽度和高度。",
+                    )
+                } else {
+                    l.t(
+                        "Keep the current proportions when editing width or height.",
+                        "更改宽度或高度时保持当前宽高比。",
+                    )
+                };
+                if icons
+                    .button(ui, "link-horizontal", label, help, locked, true)
+                    .clicked()
+                {
+                    *lock = (!locked).then(|| AspectLock::new(size));
+                }
+            }
+            ui.end_row();
+        });
+    if let Some(ratio) = lock {
+        if let Some(axis) = (0..2).find(|&i| before[i] != size[i]) {
+            size = ratio.edit(axis, size[axis]);
+        }
+    }
     ui.horizontal_wrapped(|ui| {
         for (label, w, h) in [
             ("720p", 1280, 720),
@@ -1502,28 +1806,54 @@ fn dimensions(ui: &mut egui::Ui, width: &mut u32, height: &mut u32, l: Language)
             (l.t("Portrait", "竖屏"), 720, 1280),
             ("4K", 3840, 2160),
         ] {
-            if ui.small_button(label).clicked() {
-                *width = w;
-                *height = h;
+            let preset = ui.small_button(label);
+            status_hint(
+                &preset,
+                &format!("{} {w} × {h} px", l.t("Set dimensions to", "将尺寸设为")),
+            );
+            if preset.clicked() {
+                size = [w, h];
+                if let Some(ratio) = lock {
+                    *ratio = AspectLock::new(size);
+                }
             }
         }
     });
+    [*width, *height] = size;
 }
 
 fn frame_settings(ui: &mut egui::Ui, c: &mut Canvas, l: Language, hint: Color32) {
     ui.columns(2, |col| {
-        col[0].colored_label(hint, l.t("Frame rate", "帧率"));
-        col[0].add(
-            egui::DragValue::new(&mut c.fps)
-                .range(1..=60)
-                .suffix(" fps"),
+        let fps_label = col[0].colored_label(hint, l.t("Frame rate", "帧率"));
+        let fps = col[0]
+            .add(
+                egui::DragValue::new(&mut c.fps)
+                    .range(1..=60)
+                    .suffix(" fps"),
+            )
+            .labelled_by(fps_label.id);
+        status_hint(
+            &fps,
+            l.t(
+                "Set the target number of frames per second.",
+                "设置每秒目标帧数。",
+            ),
         );
-        col[1].colored_label(hint, l.t("Page scale", "网页缩放"));
-        col[1].add(
-            egui::DragValue::new(&mut c.scale)
-                .speed(0.1)
-                .range(0.5..=4.0)
-                .suffix("×"),
+        let scale_label = col[1].colored_label(hint, l.t("Page scale", "网页缩放"));
+        let scale = col[1]
+            .add(
+                egui::DragValue::new(&mut c.scale)
+                    .speed(0.1)
+                    .range(0.5..=4.0)
+                    .suffix("×"),
+            )
+            .labelled_by(scale_label.id);
+        status_hint(
+            &scale,
+            l.t(
+                "Change the scale at which the browser renders page content.",
+                "更改浏览器渲染页面内容的缩放比例。",
+            ),
         );
     });
 }
@@ -1531,6 +1861,99 @@ fn frame_settings(ui: &mut egui::Ui, c: &mut Canvas, l: Language, hint: Color32)
 #[cfg(test)]
 mod history_tests {
     use super::*;
+    #[test]
+    fn settings_scrollbar_and_content_stay_below_the_fixed_header() {
+        let (mut app, _temp) = fixture();
+        app.settings = true;
+        let ctx = egui::Context::default();
+        appearance::install(&ctx);
+        ctx.enable_accesskit();
+        let mut frame = |events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(640., 340.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.dialogs(ctx),
+            )
+            .platform_output
+            .accesskit_update
+            .unwrap()
+        };
+        let bounds = |tree: &egui::accesskit::TreeUpdate, label: &str| {
+            tree.nodes
+                .iter()
+                .find_map(|(_, n)| {
+                    (n.role() != egui::accesskit::Role::Window
+                        && (n.label() == Some(label) || n.value() == Some(label)))
+                    .then(|| n.bounds())
+                    .flatten()
+                })
+                .unwrap_or_else(|| panic!("Missing {label}"))
+        };
+        for _ in 0..6 {
+            frame(vec![]);
+        }
+        let before = frame(vec![]);
+        let close = bounds(&before, "Close");
+        let title = bounds(&before, "Settings");
+        let language = bounds(&before, "English");
+        let scrollbar = |tree: &egui::accesskit::TreeUpdate| {
+            tree.nodes
+                .iter()
+                .filter_map(|(_, n)| n.bounds())
+                .find(|r| {
+                    r.width() <= 20. && r.height() > 100. && (close.x0..=close.x1).contains(&r.x0)
+                })
+                .expect("Missing vertical scrollbar track")
+        };
+        assert!(language.y0 >= close.y1.max(title.y1));
+        assert!(scrollbar(&before).y0 >= close.y1.max(title.y1));
+        let over_body = egui::pos2((language.x0 + 3.) as f32, (language.y1 + 20.) as f32);
+        frame(vec![
+            egui::Event::PointerMoved(over_body),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., -72.),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        let after = frame(vec![]);
+        assert_eq!(bounds(&after, "Close"), close);
+        assert_eq!(bounds(&after, "Settings"), title);
+        assert_eq!(scrollbar(&after).y0, scrollbar(&before).y0);
+        assert!(
+            bounds(&after, "English").y0 < language.y0,
+            "Settings content did not scroll"
+        );
+    }
+
+    #[test]
+    fn aspect_lock_keeps_original_ratio_across_rounded_edits_and_external_resizes() {
+        let mut lock = AspectLock::new([1920, 1080]);
+        for _ in 0..8 {
+            let rounded = lock.edit(0, 77);
+            assert_eq!(rounded, [77, 43]);
+            lock.observe(rounded);
+            assert_eq!(lock.edit(1, 1080), [1920, 1080]);
+        }
+        lock.observe([720, 1280]);
+        assert_eq!(lock.edit(1, 640), [360, 640]);
+    }
+
+    #[test]
+    fn aspect_lock_stops_both_dimensions_when_either_reaches_a_limit() {
+        let mut wide = AspectLock::new([1920, 1080]);
+        assert_eq!(wide.edit(1, 8192), [8192, 4608]);
+        assert_eq!(wide.edit(0, 1), [2, 1]);
+        let mut tall = AspectLock::new([1, 8192]);
+        assert_eq!(tall.edit(0, 500), [1, 8192]);
+        assert_eq!(tall.edit(1, 1), [1, 8192]);
+    }
     fn linked(w: u32, h: u32) -> crate::native::OutputSizes {
         crate::native::OutputSizes {
             browser_w: w,
@@ -1561,6 +1984,7 @@ mod history_tests {
             },
             selected: None,
             drafts: BTreeMap::new(),
+            aspect_locks: BTreeMap::new(),
             history: History::default(),
             adding: false,
             new_address: String::new(),

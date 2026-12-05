@@ -110,9 +110,25 @@ def exercise(engine):
             print(engine, label, flush=True)
             return click_control(hwnd, label, **kwargs)
 
-        def duplicate():
-            click("Actions")
-            click("Duplicate")
+        def duplicate(label="Duplicate source"):
+            row = control(hwnd, "Live fixture", "Button")
+            x, y = client_point(hwnd, row)
+            mouse(hwnd, 0x200, x, y)
+
+            def in_row():
+                return next(
+                    (
+                        e
+                        for e in elements(hwnd)
+                        if (e["name"] == label or e["name"].startswith(label + " · "))
+                        and row["y"] <= e["y"] + e["h"] / 2 < row["y"] + row["h"]
+                    ),
+                    None,
+                )
+
+            x, y = client_point(hwnd, wait(in_row))
+            for msg in (0x200, 0x201, 0x202):
+                mouse(hwnd, msg, x, y)
 
         def frames():
             log = profile / "panel-receiver.csv"
@@ -178,25 +194,18 @@ def exercise(engine):
 
         hwnd = None
         try:
-            # A genuinely empty profile reaches Home without an active project.
+            # First launch opens a clean unnamed project, without writing a project file.
             home = profile / "home"
             home.mkdir()
             launch(dict(env, URL2SPOUT_PROFILE=str(home)))
-            control(hwnd, "Projects", seconds=60)
+            control(hwnd, "Untitled", seconds=60)
+            control(hwnd, "+  Add source", "Button")
+            assert not find(hwnd, "Projects")
             click("Settings")
-            control(hwnd, "Create or open a project to change its output settings.")
-            visible = {node["name"] for node in elements(hwnd)}
-            assert visible.isdisjoint(
-                {
-                    "Force transparent page background",
-                    "New-source defaults",
-                    "720p",
-                    "1080p",
-                }
-            ), visible
+            control(hwnd, "Force transparent page background")
             click("Dark theme")
             close_square()
-            control(hwnd, "Projects")
+            control(hwnd, "Untitled")
             quit_app(proc.pid)
             assert proc.wait(60) == 0
             home_state = json.loads((home / "workspace-session.json").read_bytes())
@@ -205,7 +214,7 @@ def exercise(engine):
                 home.glob("*.url2spout")
             )
             print(
-                f"PASS {engine} Home saved the global theme and quit without creating a project",
+                f"PASS {engine} first launch opened Untitled, saved the theme and quit without writing a project",
                 flush=True,
             )
             launch()
@@ -255,6 +264,7 @@ def exercise(engine):
             unrelated_bytes = b'{"theme":"studio","devices":[]}'
             unrelated.write_bytes(unrelated_bytes)
             click("Settings")
+            header = control(hwnd, "Close", "Button")
             # Scroll the owned Settings panel to the actual import button.
             pos = client_point(hwnd, control(hwnd, "Dark theme"))
             mouse(hwnd, 0x200, *pos)
@@ -274,25 +284,13 @@ def exercise(engine):
             wait(settled)
             click(label, role="Button")
             file_choice(proc.pid, unrelated)
-            if find(hwnd, "Force transparent page background"):
-                # The settings heading scrolls offscreen. Invoke its own Close
-                # through UIA, without sending input to its offscreen rectangle.
-                subprocess.run(
-                    [
-                        "pwsh",
-                        "-NoProfile",
-                        "-Command",
-                        "Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes; "
-                        f"$root=[Windows.Automation.AutomationElement]::FromHandle([IntPtr]{hwnd}); "
-                        "$c=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Close'); "
-                        "$b=$root.FindFirst([Windows.Automation.TreeScope]::Descendants,$c); "
-                        "$b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); "
-                        "if(!$?){exit 1}",
-                    ],
-                    check=True,
-                    timeout=10,
-                )
-                wait(lambda: not find(hwnd, "Force transparent page background"))
+            # The close target stays physically clickable above the scrolled content.
+            close = control(hwnd, "Close", "Button")
+            assert all(abs(header[k] - close[k]) <= 1 for k in ("x", "y", "w", "h")), (
+                header,
+                close,
+            )
+            close_square()
             diagnostic(unrelated.name, "expected a legacy sources array")
             control(hwnd, copy.name)
             assert (
@@ -324,8 +322,7 @@ def exercise(engine):
                 f"PASS {engine} rejected unrelated JSON, kept project path, history and live 1920x1080 receiver",
                 flush=True,
             )
-            # The legacy picker scrolls the Settings window. Start the unrelated
-            # tray/close-target checks in a new process with its default layout.
+            # Restart between the independent receiver-continuity scenarios.
             (profile / "panel-finished").touch()
             assert probe.wait(6) == 0
             quit_app(proc.pid)
@@ -440,9 +437,10 @@ def exercise(engine):
             for label in ["新建工程", "打开工程", "保存工程", "工程另存为"]:
                 control(hwnd, label, "Button")
             click("属性", role="Button")
-            click("操作")
-            click("复制来源")
+            control(hwnd, "复制发送端名称", "Button")
+            assert not find(hwnd, "操作")
             close_square("关闭")
+            duplicate("复制来源")
             click("新建工程")
             control(hwnd, "离开工程前保存已应用的更改吗？")
             prompt_row(("保存", "不保存", "取消"))

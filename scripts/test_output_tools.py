@@ -258,6 +258,31 @@ def exercise(engine, profile, address, page):
         wait(lambda: u.GetForegroundWindow() == hwnd)
         control(hwnd, project.name, seconds=60)
 
+    def link_state(label):
+        button = wait(
+            lambda: next(
+                (
+                    e
+                    for e in elements(hwnd)
+                    if e["name"] in ("Sync to browser", "Sync to stream")
+                ),
+                None,
+            )
+        )
+        assert u.GetForegroundWindow() == hwnd
+        mouse(hwnd, 0x200, *client_point(hwnd, button))
+        return wait(
+            lambda: next(
+                (
+                    e
+                    for e in elements(hwnd)
+                    if e["type"] == "ControlType.Text"
+                    and e["name"].startswith(label + ".")
+                ),
+                None,
+            )
+        )
+
     def click(label):
         print(engine, label, flush=True)
         return click_control(hwnd, label)
@@ -282,7 +307,7 @@ def exercise(engine, profile, address, page):
                     u.keybd_event(16, 0, 2, 0)
 
     def field_below(name):
-        e = control(hwnd, name)
+        e = control(hwnd, name, "Text" if name == "Width" else None)
         x, y = client_point(hwnd, e)
         at(x, y + round(21 * u.GetDpiForWindow(hwnd) / 96))
 
@@ -371,7 +396,7 @@ def exercise(engine, profile, address, page):
         click("Stream output")
         control(hwnd, "Stream dimensions")
         apply_width(1080)
-        control(hwnd, "Independent sizes")
+        link_state("Independent sizes")
         receiver_check()
         assert page_state(red) == initial_page
         assert project.read_bytes() == original
@@ -542,7 +567,7 @@ def exercise(engine, profile, address, page):
             sizes(1600, 1080)
             click("Stream output")
             apply_width(1600)
-            control(hwnd, "Independent sizes")
+            link_state("Independent sizes")
             sizes(1600, 1600)
             for side, sync in [
                 ("Stream output", "Sync to browser"),
@@ -550,7 +575,7 @@ def exercise(engine, profile, address, page):
             ]:
                 click(side)
                 click(sync)
-                control(hwnd, "Sizes linked")
+                link_state("Sizes linked")
                 click("Stream output")
                 # The top-left marker spans one fifth of the fitted square.
                 x = copy_bounds[0] + round(2.5 * (copy_bounds[2] - copy_bounds[0]))
@@ -571,9 +596,9 @@ def exercise(engine, profile, address, page):
                 click("Undo")
                 sizes(1600, 1600)
                 click("Undo")
-                control(hwnd, "Independent sizes")
+                link_state("Independent sizes")
                 click("Redo")
-                control(hwnd, "Sizes linked")
+                link_state("Sizes linked")
                 click("Undo")
             click("Undo")
             sizes(1600, 1080)
@@ -585,14 +610,14 @@ def exercise(engine, profile, address, page):
             u.SetWindowPos(hwnd, None, 0, 0, round(840 * dpi), round(560 * dpi), 6)
             click("Browser output")
             click("Sync to stream")
-            control(hwnd, "Sizes linked")
+            link_state("Sizes linked")
             control(hwnd, "1080 × 1080   ·   24 fps")
             sizes(1080, 1080, label="compact browser adopts stream")
             click("Undo")
             sizes(1920, 1080, label="compact sync Undo")
             click("Stream output")
             click("Sync to browser")
-            control(hwnd, "Sizes linked")
+            link_state("Sizes linked")
             control(hwnd, "1920 × 1080   ·   24 fps")
             sizes(1920, 1920, label="compact stream adopts browser")
             click("Undo")

@@ -314,6 +314,7 @@ impl App {
         self.session.missing = missing;
         self.history = History::default();
         self.drafts.clear();
+        self.aspect_locks.clear();
         self.adding = false;
         self.settings = false;
         self.properties = false;
@@ -509,6 +510,10 @@ impl App {
         let l = self.config.language;
         if ui
             .button(l.t("Import legacy sources…", "导入旧版来源…"))
+            .action_hint(l.t(
+                "Choose a legacy sources JSON file to import.",
+                "选择要导入的旧版来源 JSON 文件。",
+            ))
             .clicked()
         {
             let path = rfd::FileDialog::new()
@@ -579,7 +584,12 @@ impl App {
                                 (Choice::Discard, l.t("Don't Save", "不保存")),
                                 (Choice::Cancel, l.t("Cancel", "取消")),
                             ] {
-                                let response = ui.add_sized(size, egui::Button::new(label));
+                                let hint = match action {
+                                    Choice::Save => l.t("Save the project, then continue.", "保存工程后继续。"),
+                                    Choice::Discard => l.t("Continue without saving the changes.", "放弃未保存的更改并继续。"),
+                                    _ => l.t("Cancel and return to the current project.", "取消并返回当前工程。"),
+                                };
+                                let response = ui.add_sized(size, egui::Button::new(label)).action_hint(hint);
                                 if action == Choice::Save && std::mem::take(&mut self.session.focus_unsaved_save) {
                                     response.request_focus();
                                 }
@@ -638,6 +648,22 @@ mod tests {
         assert!(app.session.active && app.session.path.is_none());
         assert!(app.session.doc.sources.is_empty() && app.runtime.active.is_empty());
         assert!(app.history.peek(Direction::Undo).is_none());
+    }
+
+    #[test]
+    fn startup_creates_a_clean_unnamed_project_and_keeps_a_missing_recent_path_intact() {
+        let (mut app, dir) = super::super::history_tests::fixture();
+        let ctx = egui::Context::default();
+        app.start_project(None, &ctx);
+        assert!(app.session.active && app.session.doc.sources.is_empty());
+        assert!(app.session.path.is_none() && !app.session.is_dirty());
+        assert!(app.session.pending.is_none());
+        let missing = dir.path().join("missing.url2spout");
+        app.start_project(Some(missing.clone()), &ctx);
+        assert!(app.session.active && app.session.doc.sources.is_empty());
+        assert!(app.session.path.is_none() && !app.session.is_dirty());
+        assert!(app.session.pending.is_none() && !missing.exists());
+        assert!(app.notice.contains("missing.url2spout"));
     }
 
     #[test]
