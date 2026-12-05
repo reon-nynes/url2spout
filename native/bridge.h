@@ -39,6 +39,7 @@ struct Api {
     OutputView view;
     PreviewRect panel, clip;
     float pixels_per_point;
+    uint8_t handle_colors[2][4]; // RGBA fill and outline from the UI theme.
   };
   int (*place_preview)(uint64_t, intptr_t, Placement);
   void (*detach_preview)(uint64_t);

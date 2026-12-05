@@ -119,7 +119,6 @@ impl App {
                 ui.separator();
             }
             self.navigation_tools(ui, s);
-            self.sync_button(ui, s);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.preview_controls(ui, s);
             });
@@ -165,8 +164,8 @@ impl App {
         let l = self.config.language;
         let browser = self.tool.view() == OutputView::Browser;
         let main_hint = l.t(
-            "Drag to pan, scroll to zoom, or drag a corner to resize. Shift keeps proportions.",
-            "拖动画面平移，滚轮缩放，拖动角点调整尺寸。按住 Shift 保持宽高比。",
+            "Select Main to pan, zoom and resize.",
+            "选择主工具以平移、缩放和调整尺寸。",
         );
         if self
             .chrome
@@ -193,8 +192,8 @@ impl App {
                 }) && !self.config.energy_saving;
             let hint = if live {
                 l.t(
-                    "Click, type and scroll in the live page. Press Esc to return to Main.",
-                    "在网页中点击、输入或滚动。按 Esc 返回主工具。",
+                    "Select Pointer to interact with the page.",
+                    "选择指针工具以与网页交互。",
                 )
             } else {
                 l.t(
@@ -217,6 +216,15 @@ impl App {
                 self.set_tool(ToolMode::BrowserPointer);
             }
         }
+        self.sync_button(ui, s);
+        let zoom = ui.small(format!("{:.0}%", 100. * self.pose(s).zoom_over_fit));
+        super::status::actions(
+            &zoom,
+            &[(
+                super::Action::Hover,
+                l.t("Zoom relative to Fit view.", "相对于适配视图的缩放比例。"),
+            )],
+        );
         if self
             .chrome
             .button(
@@ -235,14 +243,6 @@ impl App {
             self.cancel_resize();
             self.navigate(s, ViewPose::default());
         }
-        let zoom = ui.small(format!("{:.0}%", 100. * self.pose(s).zoom_over_fit));
-        super::status_hint(
-            &zoom,
-            l.t(
-                "Zoom relative to Fit view. Scroll over the preview in Main to change it.",
-                "相对于适配视图的缩放比例。在主工具中滚动预览可调整此值。",
-            ),
-        );
     }
 
     fn sync_button(&mut self, ui: &mut egui::Ui, s: &Source) {
@@ -410,8 +410,8 @@ mod tests {
                 controls.push("Pointer");
             }
             controls.extend([
-                "Fit view",
                 sync,
+                "Fit view",
                 "Reload",
                 if hidden {
                     "Show preview"

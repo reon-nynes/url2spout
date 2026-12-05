@@ -40,7 +40,7 @@ pub(super) fn check(runtime: &mut Runtime, mut a: Source, profile: &Path) -> Res
         (OutputView::Stream, [255, 0, 0, 255]),
     ] {
         let rect = PreviewRect(0, 0, 180, 180);
-        let placement = PreviewPlacement::new(view, rect, rect, 1.);
+        let placement = PreviewPlacement::new(view, rect, rect, 1., [[255; 4]; 2]);
         // A missing presentation HWND forces the same rejection used by the UI fallback.
         if (api.place_preview)(1, 0, placement) != 0 {
             return Err("Accepted null presentation HWND".into());
@@ -115,7 +115,7 @@ pub(super) fn check(runtime: &mut Runtime, mut a: Source, profile: &Path) -> Res
         return Err("Equal-sized stream aliased the mutable browser frame".into());
     }
     let rect = PreviewRect(0, 0, 180, 180);
-    let mut placement = PreviewPlacement::new(OutputView::Browser, rect, rect, 1.);
+    let mut placement = PreviewPlacement::new(OutputView::Browser, rect, rect, 1., [[255; 4]; 2]);
     if (api.place_preview)(1, window.hwnd, placement) == 0 {
         return Err("Held browser placement failed".into());
     }

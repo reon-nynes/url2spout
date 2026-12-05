@@ -130,7 +130,7 @@ def exercise(executable, locale):
                         (
                             n
                             for n in elements(hwnd)
-                            if n["name"].startswith(prefix)
+                            if n["name"].startswith(tr("Click", "单击") + "  " + prefix)
                             and bottom(n) > base - 35 * dpi
                         ),
                         None,
@@ -192,12 +192,10 @@ def exercise(executable, locale):
                     surface = rgb(x, round(y + sync["h"] / 2 + 4 * dpi))
                     image("sync-" + state)
                     assert len(set(samples)) == 1, (state, samples)
-                    r, g, b = samples[0]
                     if state == "linked":
-                        assert g > r + 8 and g > b + 4 and samples[0] != surface, (
-                            samples,
-                            surface,
-                        )
+                        main = control(hwnd, tr("Main", "主工具"), "Button")
+                        mx, my = client_point(hwnd, main)
+                        assert samples[0] == rgb(mx - dx, my - dy) != surface
                     else:
                         assert samples[0] == surface, (samples, surface)
                     print(
@@ -251,6 +249,7 @@ def exercise(executable, locale):
                         tr("Stream output", "流输出"),
                         tr("Main", "主工具"),
                         tr("Pointer", "指针"),
+                        tr("Sync to stream", "与流输出同步"),
                         tr("Fit view", "适配视图"),
                         tr("Reload", "重新加载"),
                         preview,

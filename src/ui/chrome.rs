@@ -56,16 +56,7 @@ impl Icons {
         let response = ui.add_enabled(enabled, |ui: &mut Ui| {
             let (rect, response) = ui.allocate_exact_size(Vec2::splat(27.), egui::Sense::click());
             let mut style = ui.style().interact_selectable(&response, selected);
-            if key == "link" {
-                style.weak_bg_fill = if response.is_pointer_button_down_on() {
-                    egui::Color32::from_rgb(23, 79, 50)
-                } else if response.hovered() {
-                    egui::Color32::from_rgb(45, 119, 74)
-                } else {
-                    egui::Color32::from_rgb(35, 103, 63)
-                };
-                style.fg_stroke.color = egui::Color32::WHITE;
-            } else if key == "link-break" {
+            if key == "link-break" {
                 style.weak_bg_fill = egui::Color32::TRANSPARENT;
                 style.bg_stroke = if response.hovered() {
                     egui::Stroke::new(1.0_f32, style.fg_stroke.color)
@@ -74,14 +65,7 @@ impl Icons {
                 };
             }
             let outline = if response.has_focus() {
-                egui::Stroke::new(
-                    2.0_f32,
-                    if key == "link" {
-                        egui::Color32::WHITE
-                    } else {
-                        ui.visuals().selection.stroke.color
-                    },
-                )
+                egui::Stroke::new(2.0_f32, ui.visuals().selection.stroke.color)
             } else {
                 style.bg_stroke
             };
@@ -206,7 +190,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn output_sync_paints_the_link_green_and_keeps_the_broken_link_transparent() {
+    fn output_sync_uses_the_selected_tool_fill_and_keeps_the_broken_link_transparent() {
         for dark in [false, true] {
             let ctx = egui::Context::default();
             ctx.set_visuals(if dark {
@@ -215,7 +199,9 @@ mod tests {
                 egui::Visuals::light()
             });
             let icons = Icons::new(&ctx);
+            let mut selected_fill = None;
             for (key, selected, enabled) in [
+                ("main-tool", true, true),
                 ("link", true, true),
                 ("link-break", false, true),
                 ("link-break", false, false),
@@ -234,8 +220,11 @@ mod tests {
                 });
                 if selected {
                     let fill = background.unwrap().fill;
-                    assert_eq!(fill.a(), 255);
-                    assert!(fill.g() > fill.r() + 30 && fill.g() > fill.b() + 30);
+                    if key == "main-tool" {
+                        selected_fill = Some(fill);
+                    } else {
+                        assert_eq!(Some(fill), selected_fill);
+                    }
                 } else if let Some(background) = background {
                     assert_eq!(background.fill.a(), 0);
                     assert!(background.stroke.is_empty());

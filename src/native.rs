@@ -73,6 +73,7 @@ pub struct PreviewPlacement {
     pub panel: PreviewRect,
     pub clip: PreviewRect,
     pub pixels_per_point: f32,
+    pub handle_colors: [[u8; 4]; 2],
 }
 impl PreviewPlacement {
     pub fn new(
@@ -80,12 +81,14 @@ impl PreviewPlacement {
         panel: PreviewRect,
         clip: PreviewRect,
         pixels_per_point: f32,
+        handle_colors: [[u8; 4]; 2],
     ) -> Self {
         Self {
             view,
             panel,
             clip,
             pixels_per_point,
+            handle_colors,
         }
     }
 }

@@ -12,7 +12,7 @@ import tempfile
 import zlib
 
 from desktop_controls import click_control, control, repo
-from desktop_probe import capture, quit_app, u, wait, window_for
+from desktop_probe import capture, mouse, quit_app, u, wait, window_for
 from project_fixture import write_project
 
 
@@ -162,6 +162,13 @@ def check(frame, boxes, dpi, aspect=None):
                 for dx in range(dx0, dx1 + 1)
                 for dy in range(dx0, dx1 + 1)
             ), f"Handle missing near ({x},{y})"
+            # Fully exposed checkerboard among the colored pixels indicates
+            # a rectangular hole underneath the rounded corner handle.
+            checker = {(51, 57, 58), (60, 66, 67)}
+            for dy in range(2, dx1 + 1):
+                for dx in range(2, dx1 + 1):
+                    at = (x - sx * dx, y - sy * dy)
+                    assert pixel(*at) not in checker, f"Corner cutout at {at}"
     assert not errors, "Interior seam: " + "; ".join(errors)
     assert any(c[0] <= 154 for c in yellow_shades) and any(
         c[0] >= 157 for c in yellow_shades
@@ -234,6 +241,21 @@ def exercise(engine, out):
                             return frame, boxes
 
                 frame, boxes = wait(ready, 35)
+                # Hover the actual top-right corner while its desktop visual is on
+                # top. Input still reaches the egui hit target and the status bar.
+                _, top, right, _ = boxes[1]
+                mouse(hwnd, 0x200, right, top)
+                description = (
+                    "Resize the browser window"
+                    if view == "Browser"
+                    else "Resize the stream independently"
+                )
+                control(
+                    hwnd,
+                    f"Drag  {description}     Shift+Drag  Keep proportions     Esc  Cancel resize",
+                    "Text",
+                )
+                frame = screen_rgb(hwnd)
                 path = out / f"seams-{engine}-{view.lower()}.png"
                 png(path, frame)
                 print(

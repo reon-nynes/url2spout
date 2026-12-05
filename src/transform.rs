@@ -202,10 +202,13 @@ impl Transform {
     }
 }
 
-pub fn paint(ui: &Ui, area: Rect, rect: Rect) {
+pub fn paint(ui: &Ui, area: Rect, rect: Rect, paint_handles: bool) {
     let painter = ui.painter_at(area);
     let accent = crate::appearance::accent(ui.visuals().dark_mode);
     painter.rect_stroke(rect, 2., (1., accent), egui::StrokeKind::Inside);
+    if !paint_handles {
+        return;
+    }
     for corner in CORNERS {
         if !painter.clip_rect().contains(corner_pos(rect, corner)) {
             continue;

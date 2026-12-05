@@ -772,8 +772,7 @@ struct Page : std::enable_shared_from_this<Page> {
         surface.SourceSize(visual.Size());
         display.attach(compositor, reinterpret_cast<HWND>(hwnd), surface);
         display_surface = surface;
-        display.place(placement.panel, placement.clip,
-                      placement.pixels_per_point);
+        display.place(placement);
       }
       selected = placement.view;
       display_hwnd = hwnd;
@@ -839,8 +838,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
           if (p.selected == OutputView::Stream)
             p.stream_display.place(*placement);
           else
-            p.display.place(placement->panel, placement->clip,
-                            placement->pixels_per_point);
+            p.display.place(*placement);
         } catch (const hresult_error &error) {
           // Keep the last successfully presented rectangle. Presentation failures
           // must not tear down the independent capture session.

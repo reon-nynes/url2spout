@@ -58,7 +58,7 @@ struct PreviewSurface::State {
                     ABI::Windows::UI::Composition::ICompositionSurface **>(
                     put_abi(surface))));
     display.attach(compositor, reinterpret_cast<HWND>(hwnd), surface);
-    display.place(placement.panel, placement.clip, placement.pixels_per_point);
+    display.place(placement);
   }
   void draw(ID3D11Texture2D *frame) {
     D3D11_TEXTURE2D_DESC src{};
@@ -124,7 +124,7 @@ void PreviewSurface::place(Api::Placement p) noexcept {
     if (!state->display.attached())
       return;
     try {
-      state->display.place(p.panel, p.clip, p.pixels_per_point);
+      state->display.place(p);
     } catch (...) {
       state->display.detach();
     }

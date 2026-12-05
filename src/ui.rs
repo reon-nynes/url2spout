@@ -11,6 +11,7 @@ mod default_aspect_tests;
 mod lifecycle;
 mod output_tools;
 mod page_input;
+mod status;
 use crate::native::PreviewPlacement;
 use crate::workspace_state::{ViewPair, ViewPose};
 use crate::{
@@ -28,6 +29,7 @@ use crate::{
 };
 use eframe::egui::{self, Color32, RichText, Vec2, ViewportCommand};
 use output_tools::ToolMode;
+use status::Action;
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -39,24 +41,8 @@ const COMPACT_WIDTH: f32 = 1060.;
 
 // Controls report help while they are drawn. The status panel reserves its
 // space first, then paints the winning hint after the workspace is laid out.
-fn status_id() -> egui::Id {
-    egui::Id::new("workspace-action-hint")
-}
-
 pub(crate) fn status_hint(response: &egui::Response, text: &str) {
-    let hover = response.contains_pointer();
-    if !hover && !response.has_focus() {
-        return;
-    }
-    response.ctx.data_mut(|data| {
-        if hover
-            || data
-                .get_temp::<(bool, String)>(status_id())
-                .is_none_or(|old| !old.0)
-        {
-            data.insert_temp(status_id(), (hover, text.to_owned()));
-        }
-    });
+    status::actions(response, &[(Action::Click, text)]);
 }
 trait ActionHint {
     fn action_hint(self, hint: &str) -> Self;
@@ -774,24 +760,30 @@ impl App {
                 ui.add_space(6.);
                 ui.strong(l.t("Web page", "网页"));
                 let label = field(ui, l.t("Display name", "显示名称"), &mut draft.label);
-                status_hint(
+                status::actions(
                     &label,
-                    l.t(
-                        "Name this source in the project list.",
-                        "设置工程来源列表中显示的名称。",
-                    ),
+                    &[(
+                        Action::Type,
+                        l.t(
+                            "Name this source in the project list.",
+                            "设置工程来源列表中显示的名称。",
+                        ),
+                    )],
                 );
                 let address = field(
                     ui,
                     l.t("URL or local file", "网址或本地文件"),
                     &mut draft.address,
                 );
-                status_hint(
+                status::actions(
                     &address,
-                    l.t(
-                        "Enter the web address or file path for this source.",
-                        "输入此来源的网址或文件路径。",
-                    ),
+                    &[(
+                        Action::Type,
+                        l.t(
+                            "Enter the web address or file path for this source.",
+                            "输入此来源的网址或文件路径。",
+                        ),
+                    )],
                 );
                 let choose = ui.small_button(l.t("Choose HTML file…", "选择 HTML 文件…"));
                 status_hint(
@@ -822,12 +814,15 @@ impl App {
                             egui::TextEdit::singleline(&mut draft.name),
                         )
                         .labelled_by(sender_label.id);
-                    status_hint(
+                    status::actions(
                         &edit,
-                        l.t(
-                            "Set the sender name to use when changes are applied.",
-                            "设置应用更改后使用的发送端名称。",
-                        ),
+                        &[(
+                            Action::Type,
+                            l.t(
+                                "Set the sender name to use when changes are applied.",
+                                "设置应用更改后使用的发送端名称。",
+                            ),
+                        )],
                     );
                     let hint = if active_name.is_some() && copy_name.is_empty() {
                         l.t(
@@ -888,12 +883,15 @@ impl App {
                                 .desired_rows(5)
                                 .code_editor(),
                         );
-                        status_hint(
+                        status::actions(
                             &editor,
-                            l.t(
-                                "Edit the CSS that will be applied to this page.",
-                                "编辑要应用到此网页的 CSS。",
-                            ),
+                            &[(
+                                Action::Type,
+                                l.t(
+                                    "Edit the CSS that will be applied to this page.",
+                                    "编辑要应用到此网页的 CSS。",
+                                ),
+                            )],
                         );
                         let clear = ui.small_button(l.t("Clear CSS", "清除 CSS"));
                         status_hint(
@@ -933,7 +931,13 @@ impl App {
                 else {
                     ui.centered_and_justified(|ui| {
                         let add = ui.button(l.t("Add your first web source", "添加第一个网页来源"));
-                        status_hint(&add, l.t("Add a web address or a local HTML file.", "添加网页地址或本地 HTML 文件。"));
+                        status_hint(
+                            &add,
+                            l.t(
+                                "Add a web address or a local HTML file.",
+                                "添加网页地址或本地 HTML 文件。",
+                            ),
+                        );
                         if add.clicked() {
                             self.adding = true;
                         }
@@ -957,17 +961,32 @@ impl App {
                             .fill(appearance::accent(ui.visuals().dark_mode))
                         };
                         let output = ui.add(button);
-                        status_hint(&output, if running {
-                            l.t("Stop sending this source to Spout.", "停止向 Spout 发送此来源。")
-                        } else {
-                            l.t("Start sending this source to Spout.", "开始向 Spout 发送此来源。")
-                        });
+                        status_hint(
+                            &output,
+                            if running {
+                                l.t(
+                                    "Stop sending this source to Spout.",
+                                    "停止向 Spout 发送此来源。",
+                                )
+                            } else {
+                                l.t(
+                                    "Start sending this source to Spout.",
+                                    "开始向 Spout 发送此来源。",
+                                )
+                            },
+                        );
                         if output.clicked() {
                             self.toggle(s.id);
                         }
                         if ctx.screen_rect().width() < COMPACT_WIDTH {
                             let properties = ui.button(l.t("Properties", "属性"));
-                            status_hint(&properties, l.t("Show or hide this source’s properties.", "显示或隐藏此来源的属性。"));
+                            status_hint(
+                                &properties,
+                                l.t(
+                                    "Show or hide this source’s properties.",
+                                    "显示或隐藏此来源的属性。",
+                                ),
+                            );
                             if properties.clicked() {
                                 self.properties = !self.properties;
                             }
@@ -1055,31 +1074,46 @@ impl App {
                     let widget = ui.id().with(("output-transform", s.id));
                     if let Some(response) = ctx.read_response(widget) {
                         let clip = area.intersect(ui.clip_rect());
-                        let handle = ctx.pointer_hover_pos().is_some_and(|p| {
-                            transform::visible_handle_at(rect, clip, p).is_some()
-                        });
-                        let hint = if handle || self.transform.pending_size().is_some() {
-                            l.t(
-                                "Drag this corner to resize. Hold Shift to keep proportions. Press Esc to cancel.",
-                                "拖动角点调整尺寸，按住 Shift 保持宽高比，按 Esc 取消。",
-                            )
-                        } else if self.tool == ToolMode::BrowserPointer {
-                            l.t(
-                                "Click, type or scroll in the page. Press Esc to return to Main.",
-                                "在网页中点击、输入或滚动。按 Esc 返回主工具。",
-                            )
-                        } else if view == OutputView::Stream {
-                            l.t(
-                                "Spout stream preview. Drag to pan or scroll to zoom. Resizing the stream makes its dimensions independent.",
-                                "Spout 流输出预览。拖动平移，滚轮缩放。调整流输出尺寸后，其尺寸将独立。",
-                            )
-                        } else {
-                            l.t(
-                                "Browser preview. Drag to pan, scroll to zoom, or drag a corner to resize the page.",
-                                "浏览器预览。拖动平移，滚轮缩放，拖动角点调整网页尺寸。",
-                            )
-                        };
-                        status_hint(&response, hint);
+                        let handle = ctx
+                            .pointer_hover_pos()
+                            .is_some_and(|p| transform::visible_handle_at(rect, clip, p).is_some());
+                        if handle || self.transform.pending_size().is_some() {
+                            let resize = if view == OutputView::Stream {
+                                l.t("Resize the stream independently", "独立调整流输出尺寸")
+                            } else {
+                                l.t("Resize the browser window", "调整浏览器窗口尺寸")
+                            };
+                            status::actions(
+                                &response,
+                                &[
+                                    (Action::Drag, resize),
+                                    (Action::ShiftDrag, l.t("Keep proportions", "保持宽高比")),
+                                    (Action::Escape, l.t("Cancel resize", "取消调整")),
+                                ],
+                            );
+                        } else if ctx.pointer_hover_pos().is_some_and(|p| rect.contains(p))
+                            || response.dragged()
+                        {
+                            if self.tool == ToolMode::BrowserPointer {
+                                status::actions(
+                                    &response,
+                                    &[
+                                        (Action::Click, l.t("Interact with page", "与网页交互")),
+                                        (Action::Type, l.t("Enter text", "输入文字")),
+                                        (Action::Scroll, l.t("Scroll page", "滚动网页")),
+                                        (Action::Escape, l.t("Return to Main", "返回主工具")),
+                                    ],
+                                );
+                            } else {
+                                status::actions(
+                                    &response,
+                                    &[
+                                        (Action::Drag, l.t("Pan preview", "平移预览")),
+                                        (Action::Scroll, l.t("Zoom preview", "缩放预览")),
+                                    ],
+                                );
+                            }
+                        }
                     }
                 }
                 let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
@@ -1099,6 +1133,10 @@ impl App {
                         physical_rect(rect, px),
                         physical_rect(area.intersect(ui.clip_rect()), px),
                         px,
+                        [
+                            ui.visuals().panel_fill.to_array(),
+                            appearance::accent(ui.visuals().dark_mode).to_array(),
+                        ],
                     );
                     if self.placed != Some((s.id, placement)) {
                         let accepted = if self
@@ -1228,7 +1266,7 @@ impl App {
                         Color32::LIGHT_GRAY,
                     );
                 }
-                transform::paint(ui, area, rect);
+                transform::paint(ui, area, rect, !direct);
                 if old_pose != pose {
                     self.navigate(&s, pose);
                     ctx.request_repaint();
@@ -1577,7 +1615,7 @@ impl eframe::App for App {
         ) {
             self.run_history(dir);
         }
-        ctx.data_mut(|data| data.remove::<(bool, String)>(status_id()));
+        status::clear(ctx);
         if self.session.pending.is_none() {
             self.top(ctx);
         }
@@ -1620,7 +1658,7 @@ impl eframe::App for App {
                 let help = details
                     .as_deref()
                     .unwrap_or(l.t("Spout video output", "Spout 视频输出"));
-                status_hint(&spout, help);
+                status::actions(&spout, &[(Action::Hover, help)]);
                 spout.on_hover_text(help);
                 ui.separator();
                 hint_slot = Some(
@@ -1648,17 +1686,7 @@ impl eframe::App for App {
             self.dialogs(ctx);
         }
         if let Some(mut slot) = hint_slot {
-            let hint = ctx.data(|d| d.get_temp::<(bool, String)>(status_id()));
-            let text = hint.as_ref().map(|(_, s)| s.as_str()).unwrap_or_else(|| {
-                self.config.language.t(
-                    "Hover over a tool or control for help",
-                    "将鼠标移到工具或控件上查看操作提示",
-                )
-            });
-            slot.add(
-                egui::Label::new(RichText::new(text).color(appearance::muted(&slot))).truncate(),
-            )
-            .on_hover_text(text);
+            status::show(&mut slot, self.config.language);
         }
         if self.history_modal(ctx)
             || ctx.memory(|m| m.any_popup_open())
@@ -1764,12 +1792,12 @@ fn dimensions(
                         egui::DragValue::new(value).range(1..=8192).suffix(" px"),
                     )
                     .labelled_by(labels[axis]);
-                status_hint(
+                status::actions(
                     &edit,
-                    l.t(
-                        "Drag to resize, or click to enter a pixel value.",
-                        "拖动以调整尺寸，或点击输入像素值。",
-                    ),
+                    &[
+                        (Action::Drag, l.t("Adjust the dimension", "调整尺寸")),
+                        (Action::Click, l.t("Enter a pixel value", "输入像素值")),
+                    ],
                 );
             }
             let locked = lock.is_some();
@@ -1835,12 +1863,15 @@ fn frame_settings(ui: &mut egui::Ui, c: &mut Canvas, l: Language, hint: Color32)
                     .suffix(" fps"),
             )
             .labelled_by(fps_label.id);
-        status_hint(
+        status::actions(
             &fps,
-            l.t(
-                "Set the target number of frames per second.",
-                "设置每秒目标帧数。",
-            ),
+            &[(
+                Action::Drag,
+                l.t(
+                    "Set the target number of frames per second.",
+                    "设置每秒目标帧数。",
+                ),
+            )],
         );
         let scale_label = col[1].colored_label(hint, l.t("Page scale", "网页缩放"));
         let scale = col[1]
@@ -1851,12 +1882,15 @@ fn frame_settings(ui: &mut egui::Ui, c: &mut Canvas, l: Language, hint: Color32)
                     .suffix("×"),
             )
             .labelled_by(scale_label.id);
-        status_hint(
+        status::actions(
             &scale,
-            l.t(
-                "Change the scale at which the browser renders page content.",
-                "更改浏览器渲染页面内容的缩放比例。",
-            ),
+            &[(
+                Action::Drag,
+                l.t(
+                    "Change the scale at which the browser renders page content.",
+                    "更改浏览器渲染页面内容的缩放比例。",
+                ),
+            )],
         );
     });
 }
@@ -2126,8 +2160,8 @@ mod history_tests {
     fn placement_key_includes_zoom_even_when_physical_rect_is_unchanged() {
         let rect = crate::native::PreviewRect(0, 0, 320, 180);
         assert_ne!(
-            PreviewPlacement::new(OutputView::Browser, rect, rect, 1.25),
-            PreviewPlacement::new(OutputView::Browser, rect, rect, 1.5)
+            PreviewPlacement::new(OutputView::Browser, rect, rect, 1.25, [[255; 4]; 2]),
+            PreviewPlacement::new(OutputView::Browser, rect, rect, 1.5, [[255; 4]; 2])
         );
     }
     #[test]
@@ -2138,7 +2172,7 @@ mod history_tests {
         app.runtime.start(&source, true).unwrap();
         app.placed = Some((
             source.id,
-            PreviewPlacement::new(OutputView::Browser, rect, rect, 1.0),
+            PreviewPlacement::new(OutputView::Browser, rect, rect, 1.0, [[255; 4]; 2]),
         ));
         source.name.push_str("-renamed");
         app.commit_source(source, true).unwrap();

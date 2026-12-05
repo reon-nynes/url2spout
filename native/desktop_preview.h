@@ -1,22 +1,30 @@
 #pragma once
 #include "bridge.h"
-#include <algorithm>
 #include <array>
-#include <cmath>
 #include <windows.ui.composition.interop.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.UI.Composition.Desktop.h>
 
-// Runs entirely on the owner of the supplied compositor. No child HWND is
-// created, so hit testing remains in the egui window.
+// The surface and corner handles share a local desktop composition tree.
+// Neither the outline nor the handles are drawn into the captured texture.
 class DesktopPreview {
+  using Compositor = winrt::Windows::UI::Composition::Compositor;
+  using Container = winrt::Windows::UI::Composition::ContainerVisual;
   using Sprite = winrt::Windows::UI::Composition::SpriteVisual;
+  using Shape = winrt::Windows::UI::Composition::ShapeVisual;
+  using Rounded =
+      winrt::Windows::UI::Composition::CompositionRoundedRectangleGeometry;
+  using Brush = winrt::Windows::UI::Composition::CompositionColorBrush;
   winrt::Windows::UI::Composition::Desktop::DesktopWindowTarget target{nullptr};
-  std::array<Sprite, 3> bands{nullptr, nullptr, nullptr};
+  Container viewport{nullptr};
+  Sprite image{nullptr};
+  std::array<Shape, 4> handles{nullptr, nullptr, nullptr, nullptr};
+  Rounded outer{nullptr}, inner{nullptr};
+  Brush fill{nullptr}, outline{nullptr};
 
 public:
   void
-  attach(const winrt::Windows::UI::Composition::Compositor &compositor,
-         HWND hwnd,
+  attach(const Compositor &compositor, HWND hwnd,
          const winrt::Windows::UI::Composition::ICompositionSurface &surface) {
     using namespace winrt::Windows::UI::Composition;
     auto interop = compositor.as<
@@ -27,56 +35,82 @@ public:
         reinterpret_cast<
             ABI::Windows::UI::Composition::Desktop::IDesktopWindowTarget **>(
             winrt::put_abi(next))));
-    auto root = compositor.CreateContainerVisual();
+    viewport = compositor.CreateContainerVisual();
+    viewport.Clip(compositor.CreateInsetClip());
     auto brush = compositor.CreateSurfaceBrush(surface);
     brush.Stretch(CompositionStretch::Fill);
-    for (auto &sprite : bands) {
-      sprite = compositor.CreateSpriteVisual();
-      sprite.Brush(brush);
-      sprite.Clip(compositor.CreateInsetClip());
-      root.Children().InsertAtTop(sprite);
+    image = compositor.CreateSpriteVisual();
+    image.Brush(brush);
+    image.Clip(compositor.CreateInsetClip());
+    viewport.Children().InsertAtTop(image);
+
+    outer = compositor.CreateRoundedRectangleGeometry();
+    inner = compositor.CreateRoundedRectangleGeometry();
+    outline = compositor.CreateColorBrush();
+    fill = compositor.CreateColorBrush();
+    for (auto &handle : handles) {
+      handle = compositor.CreateShapeVisual();
+      auto border = compositor.CreateSpriteShape(outer);
+      border.FillBrush(outline);
+      auto face = compositor.CreateSpriteShape(inner);
+      face.FillBrush(fill);
+      handle.Shapes().Append(border);
+      handle.Shapes().Append(face);
+      viewport.Children().InsertAtTop(handle);
     }
-    next.Root(root);
+    next.Root(viewport);
     target = next;
   }
   bool attached() const { return bool(target); }
-  void place(PreviewRect panel, PreviewRect clip, float unit) {
+  void place(const Api::Placement &p) {
+    using namespace winrt::Windows::UI::Composition;
+    const auto &panel = p.panel, &clip = p.clip;
+    const float unit = p.pixels_per_point, side = 9 * unit,
+                stroke = 1.5f * unit;
     const float w = float(panel.right - panel.left),
                 h = float(panel.bottom - panel.top);
-    const float edge = unit, handle = 5 * unit;
-    // Leave egui's one-point outline and its four nine-point handles exposed.
-    // Each sprite clip is antialiased independently. Across a shared fractional
-    // edge, two partly covered sprites leave the checkerboard showing through.
-    // The panel origin and height are physical integers. Meet at the same pixel
-    // boundary, without overlapping and double-blending translucent content.
-    const float join = std::round(handle);
-    const float rects[][4] = {{handle, edge, w - handle, join},
-                              {edge, join, w - edge, h - join},
-                              {handle, h - join, w - handle, h - edge}};
-    for (size_t i = 0; i < bands.size(); ++i) {
-      auto &sprite = bands[i];
-      auto &b = rects[i];
-      float l = std::max(b[0], float(clip.left - panel.left)),
-            t = std::max(b[1], float(clip.top - panel.top)),
-            r = std::min(b[2], float(clip.right - panel.left)),
-            d = std::min(b[3], float(clip.bottom - panel.top));
-      sprite.IsVisible(l < r && t < d);
-      if (l >= r || t >= d)
-        continue;
-      sprite.Size({w, h});
-      sprite.Offset({float(panel.left), float(panel.top), 0});
-      auto inset =
-          sprite.Clip().as<winrt::Windows::UI::Composition::InsetClip>();
-      inset.LeftInset(l);
-      inset.TopInset(t);
-      inset.RightInset(w - r);
-      inset.BottomInset(h - d);
+    viewport.Offset({float(clip.left), float(clip.top), 0});
+    viewport.Size(
+        {float(clip.right - clip.left), float(clip.bottom - clip.top)});
+    image.Offset(
+        {float(panel.left - clip.left), float(panel.top - clip.top), 0});
+    image.Size({w, h});
+    // Expose the one-point egui frame. The surface continues unbroken under
+    // every rounded handle, including when its center moves outside the view.
+    auto inset = image.Clip().as<InsetClip>();
+    inset.LeftInset(unit);
+    inset.TopInset(unit);
+    inset.RightInset(unit);
+    inset.BottomInset(unit);
+
+    auto color = [](const uint8_t (&rgba)[4]) -> winrt::Windows::UI::Color {
+      return {rgba[3], rgba[0], rgba[1], rgba[2]};
+    };
+    fill.Color(color(p.handle_colors[0]));
+    outline.Color(color(p.handle_colors[1]));
+    outer.Size({side, side});
+    outer.CornerRadius({2 * unit, 2 * unit});
+    inner.Offset({stroke, stroke});
+    inner.Size({side - 2 * stroke, side - 2 * stroke});
+    inner.CornerRadius({2 * unit - stroke, 2 * unit - stroke});
+    for (size_t i = 0; i < handles.size(); ++i) {
+      int x = (i & 1) ? panel.right : panel.left;
+      int y = (i & 2) ? panel.bottom : panel.top;
+      auto &handle = handles[i];
+      handle.IsVisible(x >= clip.left && x <= clip.right && y >= clip.top &&
+                       y <= clip.bottom);
+      handle.Size({side, side});
+      handle.Offset(
+          {float(x - clip.left) - side / 2, float(y - clip.top) - side / 2, 0});
     }
   }
   void detach() noexcept {
-    // Releasing the target removes its visual tree, including on device loss.
     target = nullptr;
-    for (auto &sprite : bands)
-      sprite = nullptr;
+    viewport = nullptr;
+    image = nullptr;
+    for (auto &handle : handles)
+      handle = nullptr;
+    outer = inner = nullptr;
+    fill = outline = nullptr;
   }
 };
