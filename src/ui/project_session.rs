@@ -310,6 +310,7 @@ impl App {
             self.runtime.stop(id);
         }
         self.tool = ToolMode::default();
+        self.browser_pointer = false;
         self.session = next;
         self.session.missing = missing;
         self.history = History::default();

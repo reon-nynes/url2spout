@@ -134,14 +134,14 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
     std::fs::write(profile.join("step"), "waiting for first paint").map_err(|e| e.to_string())?;
     if kind == "ResizeWatchdog" {
         (api.begin_resize)(1);
-        (api.offer_viewport)(1, 800, 450);
+        (api.offer_viewport)(1, 800, 450, a.canvas.scale);
         // Wait for a load-triggered watchdog to expire while the gesture is held.
         thread::sleep(Duration::from_secs(8));
         let held = api.snapshot(1);
         if held.frames != 0 || held.path != 1 {
             return Err("Fallback occurred before resize settlement".into());
         }
-        (api.end_resize)(1, linked(1920, 1080), 0);
+        (api.end_resize)(1, linked(1920, 1080), a.canvas.scale, 0);
         wait("settled viewport watchdog switched to pixel paint", || {
             let state = api.snapshot(1);
             state.frames > 0 && state.path == 2
@@ -172,7 +172,7 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         })?;
         (api.begin_resize)(1);
         let frozen = api.snapshot(1).frames;
-        (api.end_resize)(1, linked(649, 450), 1);
+        (api.end_resize)(1, linked(649, 450), a.canvas.scale, 1);
         thread::sleep(Duration::from_millis(300));
         if api.snapshot(1).frames != frozen {
             return Err("Published a snapshot before the delayed paint fence".into());
@@ -210,11 +210,11 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         let frozen = api.snapshot(1).frames;
         mark("live-arm")?;
         ack("live-armed")?;
-        (api.offer_viewport)(1, 500, 450);
+        (api.offer_viewport)(1, 500, 450, a.canvas.scale);
         ack("viewport-500")?;
         mark("live-hold")?;
         ack("live-locked")?;
-        (api.end_resize)(1, linked(500, 450), 1);
+        (api.end_resize)(1, linked(500, 450), a.canvas.scale, 1);
         mark("live-ended")?;
         ack("live-unlocking")?;
         if api.snapshot(1).frames != frozen {
@@ -226,10 +226,10 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         runtime.set_paused(1, true);
         let paused_frames = api.snapshot(1).frames;
         (api.begin_resize)(1);
-        (api.offer_viewport)(1, 800, 450);
+        (api.offer_viewport)(1, 800, 450, a.canvas.scale);
         ack("viewport-800")?;
         std::fs::remove_file(profile.join("viewport-500")).map_err(|e| e.to_string())?;
-        (api.end_resize)(1, linked(500, 450), 0);
+        (api.end_resize)(1, linked(500, 450), a.canvas.scale, 0);
         ack("viewport-500")?;
         mark("live-paused")?;
         ack("live-frozen")?;
@@ -247,8 +247,8 @@ fn scenarios(api: &'static Api, file: &str, profile: &Path, kind: &str) -> Resul
         runtime.set_paused(1, true);
         let paused = api.snapshot(1).frames;
         (api.begin_resize)(1);
-        (api.offer_viewport)(1, 800, 450);
-        (api.end_resize)(1, linked(800, 450), 1);
+        (api.offer_viewport)(1, 800, 450, a.canvas.scale);
+        (api.end_resize)(1, linked(800, 450), a.canvas.scale, 1);
         mark("live-paused-commit")?;
         ack("live-old-size")?;
         if api.snapshot(1).frames != paused {

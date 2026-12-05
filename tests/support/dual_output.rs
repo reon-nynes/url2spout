@@ -83,7 +83,7 @@ pub(super) fn check(runtime: &mut Runtime, mut a: Source, profile: &Path) -> Res
         if api.snapshot(1).browser_frames != browser {
             return Err("Hidden stream hold kept decoding browser snapshots".into());
         }
-        (api.end_resize)(1, (&same).into(), 0);
+        (api.end_resize)(1, (&same).into(), a.canvas.scale, 0);
         wait("first post-hold publication", || {
             api.snapshot(1).frames > held
         })?;
@@ -134,7 +134,7 @@ pub(super) fn check(runtime: &mut Runtime, mut a: Source, profile: &Path) -> Res
     if api.snapshot(1).frames != held {
         return Err("Stream gesture advanced the publisher before release".into());
     }
-    (api.end_resize)(1, (&next).into(), 1);
+    (api.end_resize)(1, (&next).into(), a.canvas.scale, 1);
     window.expect([255, 0, 0, 255])?;
     observe("gesture")?;
     if std::env::var_os("URL2SPOUT_TEST_DUAL_RECOVERY").is_some() {
@@ -164,7 +164,7 @@ pub(super) fn check(runtime: &mut Runtime, mut a: Source, profile: &Path) -> Res
             (api.begin_resize)(1);
             a.css.clear();
             api.css(&a, true);
-            (api.offer_viewport)(1, 800, 450);
+            (api.offer_viewport)(1, 800, 450, a.canvas.scale);
             window.expect([255, 0, 255, 255])?;
         }
         if !api
@@ -198,7 +198,7 @@ pub(super) fn check(runtime: &mut Runtime, mut a: Source, profile: &Path) -> Res
         if paused {
             runtime.set_paused(1, false);
         } else {
-            (api.end_resize)(1, (&next).into(), 0);
+            (api.end_resize)(1, (&next).into(), a.canvas.scale, 0);
         }
         let before = api.snapshot(1).frames;
         a.css = "#tl { background: rgb(255,128,0) !important }".into();
@@ -232,7 +232,7 @@ pub(super) fn check(runtime: &mut Runtime, mut a: Source, profile: &Path) -> Res
     }
     let path = api.snapshot(1).path;
     (api.begin_resize)(1);
-    (api.offer_viewport)(1, 800, 450);
+    (api.offer_viewport)(1, 800, 450, a.canvas.scale);
     window.expect([255, 0, 255, 255])?;
     (api.detach_preview)(1);
     wait(
@@ -245,7 +245,7 @@ pub(super) fn check(runtime: &mut Runtime, mut a: Source, profile: &Path) -> Res
     if api.snapshot(1).path != path {
         return Err("Detaching browser preview changed delivery mode".into());
     }
-    (api.end_resize)(1, (&next).into(), 0);
+    (api.end_resize)(1, (&next).into(), a.canvas.scale, 0);
     wait("restored committed viewport after cancel", || {
         api.thumbnail(1, OutputView::Browser, 8, 8)
             .is_some_and(|p| p.starts_with(&[255, 0, 0, 255]))

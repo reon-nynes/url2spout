@@ -12,7 +12,7 @@ import sys
 import tempfile
 from threading import Thread
 
-from desktop_controls import click_control, control, key, repo
+from desktop_controls import click_control, control, elements, key, repo
 from desktop_probe import capture, mouse, quit_app, u, wait, window_for
 from project_fixture import write_project
 
@@ -157,7 +157,9 @@ def exercise_pointer(engine, profile):
         mouse(hwnd, 0x202, p[0] + 32, p[1] + 17)
         assert all(r["type"] == "ready" for r in records), records
         click("Pointer")
-        control(hwnd, "Interacting with page")
+        assert not any(e["name"] == "Interacting with page" for e in elements(hwnd))
+        click("Stream output")
+        click("Browser output")
         receiver("dual-pointer-active")
         at(point(purple))
         hit = seen("click", target="action", trusted=True)
@@ -196,7 +198,7 @@ def exercise_pointer(engine, profile):
             guarded_pointer(8)
             seen("mousedown", source="/one", buttons=2)
             click_control(hwnd, "Second overlay", "Button")
-            control(hwnd, sender + "-other")
+            control(hwnd, "Second overlay", "Text")
             seen("keyup", source="/one", key="ArrowRight")
             seen("mouseup", source="/one", buttons=0, button=2)
         finally:
@@ -211,7 +213,7 @@ def exercise_pointer(engine, profile):
             key_down(90)
             seen("keydown", source="/two", key="z", ctrl=True)
             click_control(hwnd, "Interactive overlay", "Button")
-            control(hwnd, sender)
+            control(hwnd, "Interactive overlay", "Text")
             key_down(90)
             receiver("dual-clicked")
             at(point(teal))
@@ -259,7 +261,7 @@ def exercise_pointer(engine, profile):
         click("Fit view")
         control(hwnd, "100%")
         click("Pointer")
-        control(hwnd, "Interacting with page")
+        assert not any(e["name"] == "Interacting with page" for e in elements(hwnd))
         screenshot(hwnd, repo / f"target/o4-{engine}-pointer.png")
         before = len([r for r in records if r["type"] == "mousedown"])
         left, top, _, _ = wait(lambda: swatch(hwnd, (0, 255, 255)))

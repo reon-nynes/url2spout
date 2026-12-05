@@ -509,20 +509,21 @@ void begin_resize(uint64_t id) {
       it->second->holding = true;
   });
 }
-void offer_viewport(uint64_t id, unsigned w, unsigned h) {
-  if (!offers.put(id, {w, h}))
+void offer_viewport(uint64_t id, unsigned w, unsigned h, float scale) {
+  if (!offers.put(id, {w, h, scale}))
     return;
   if (!CefPostTask(TID_UI, new Action([id] {
                      auto size = offers.take(id);
                      auto it = pages.find(id);
                      if (size && it != pages.end() && it->second->holding) {
                        it->second->offered = true;
-                       it->second->viewport(size->first, size->second);
+                       it->second->scale = size->scale;
+                       it->second->viewport(size->width, size->height);
                      }
                    })))
     offers.take(id);
 }
-void end_resize(uint64_t id, OutputSizes sizes, int commit) {
+void end_resize(uint64_t id, OutputSizes sizes, float scale, int commit) {
   offers.take(id);
   on_ui([=] {
     auto it = pages.find(id);
@@ -533,7 +534,9 @@ void end_resize(uint64_t id, OutputSizes sizes, int commit) {
       p->committed = sizes;
     const auto final = p->committed;
     p->holding = false;
-    if (p->offered || p->width != final.browser_w ||
+    bool scale_changed = p->scale != scale;
+    p->scale = scale;
+    if (scale_changed || p->offered || p->width != final.browser_w ||
         p->height != final.browser_h) {
       p->offered = false;
       p->viewport(final.browser_w, final.browser_h);

@@ -25,4 +25,6 @@ public:
   }
 };
 
-using ViewportOffers = LatestOffers<std::pair<unsigned, unsigned>>;
+struct ViewportOffer { unsigned width, height; float scale; };
+
+using ViewportOffers = LatestOffers<ViewportOffer>;

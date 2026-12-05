@@ -192,12 +192,12 @@ def exercise(executable, locale):
                     surface = rgb(x, round(y + sync["h"] / 2 + 4 * dpi))
                     image("sync-" + state)
                     assert len(set(samples)) == 1, (state, samples)
-                    if state == "linked":
-                        main = control(hwnd, tr("Main", "主工具"), "Button")
-                        mx, my = client_point(hwnd, main)
-                        assert samples[0] == rgb(mx - dx, my - dy) != surface
-                    else:
-                        assert samples[0] == surface, (samples, surface)
+                    assert samples[0] == surface, (state, samples, surface)
+                    rim = [rgb(round(x - sync["w"] / 2) + i, y) for i in range(4)]
+                    assert any(
+                        (g > r + 20 if state == "linked" else r > g + 20)
+                        for r, g, _ in rim
+                    ), (state, rim)
                     print(
                         f"{locale} {state} sync fill {samples[0]}, toolbar {surface}",
                         flush=True,
@@ -251,6 +251,7 @@ def exercise(executable, locale):
                         tr("Pointer", "指针"),
                         tr("Sync to stream", "与流输出同步"),
                         tr("Fit view", "适配视图"),
+                        "100%",
                         tr("Reload", "重新加载"),
                         preview,
                     ]

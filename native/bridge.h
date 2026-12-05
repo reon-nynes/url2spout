@@ -33,8 +33,8 @@ struct Api {
   int (*clear_cache)();
   int (*navigate)(uint64_t, const char *);
   void (*begin_resize)(uint64_t);
-  void (*offer_viewport)(uint64_t, uint32_t, uint32_t);
-  void (*end_resize)(uint64_t, OutputSizes, int);
+  void (*offer_viewport)(uint64_t, uint32_t, uint32_t, float);
+  void (*end_resize)(uint64_t, OutputSizes, float, int);
   struct Placement {
     OutputView view;
     PreviewRect panel, clip;

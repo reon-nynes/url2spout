@@ -9,6 +9,7 @@ pub(super) enum Action {
     Scroll,
     Type,
     Escape,
+    Enter,
     Hover,
     Unavailable,
 }
@@ -21,6 +22,7 @@ impl Action {
             Self::ShiftDrag => l.t("Shift+Drag", "Shift+拖拽"),
             Self::Scroll => l.t("Scroll", "滚轮"),
             Self::Type => l.t("Type", "输入"),
+            Self::Enter => "Enter",
             Self::Escape => "Esc",
             Self::Hover => l.t("Hover", "悬停"),
             Self::Unavailable => l.t("Unavailable", "不可用"),

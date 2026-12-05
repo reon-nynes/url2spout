@@ -11,6 +11,8 @@ mod default_aspect_tests;
 mod lifecycle;
 mod output_tools;
 mod page_input;
+mod properties;
+use properties::{confirmed, Field};
 mod status;
 use crate::native::PreviewPlacement;
 use crate::workspace_state::{ViewPair, ViewPose};
@@ -156,6 +158,8 @@ struct App {
     quitting: bool,
     resize_owner: Option<u64>,
     tool: ToolMode,
+    browser_pointer: bool,
+    scale_edit: Option<u64>,
     page_input: page_input::PageInput,
     input_target: Option<page_input::InputTarget>,
     fallback_views: BTreeMap<WorkspaceKey, BTreeMap<String, ViewPair>>,
@@ -234,6 +238,8 @@ impl App {
             quitting: false,
             resize_owner: None,
             tool: ToolMode::default(),
+            browser_pointer: false,
+            scale_edit: None,
             page_input: Default::default(),
             input_target: None,
             fallback_views: BTreeMap::new(),
@@ -274,11 +280,19 @@ impl App {
     }
     fn cancel_resize(&mut self) {
         self.finish_gesture_metric();
+        if let Some(id) = self.scale_edit.take() {
+            if let (Some(draft), Some(source)) = (
+                self.drafts.get_mut(&id),
+                self.session.doc.sources.iter().find(|s| s.id == id),
+            ) {
+                draft.canvas.scale = source.canvas.scale;
+            }
+        }
         self.transform.cancel();
         if let Some(id) = self.resize_owner.take() {
             if self.runtime.active.contains_key(&id) {
                 if let Some(s) = self.session.doc.sources.iter().find(|s| s.id == id) {
-                    (self.runtime.api.end_resize)(id, s.into(), 0);
+                    (self.runtime.api.end_resize)(id, s.into(), s.canvas.scale, 0);
                 }
             }
         }
@@ -308,7 +322,9 @@ impl App {
                 if self.gesture_started.is_some() {
                     self.gesture_offers += 1;
                 }
-                (self.runtime.api.offer_viewport)(id, w, h)
+                if let Some(s) = self.session.doc.sources.iter().find(|s| s.id == id) {
+                    (self.runtime.api.offer_viewport)(id, w, h, s.canvas.scale);
+                }
             }
             Commit(size) => {
                 self.finish_gesture_metric();
@@ -348,6 +364,7 @@ impl App {
         self.change_playback(id, state);
     }
     fn apply(&mut self) {
+        self.finish_scale();
         self.cancel_resize();
         let Some(mut next) = self.selected.and_then(|id| self.drafts.get(&id)).cloned() else {
             return;
@@ -396,10 +413,15 @@ impl App {
             .ok_or("The source no longer exists.")?;
         let ending = self.resize_owner == Some(next.id);
         if ending {
-            // A gesture changes dimensions only. Validate before releasing the hold.
+            // Validate the final viewport size and page scale before releasing the hold.
             next.validate()?;
             self.resize_owner = None;
-            (self.runtime.api.end_resize)(next.id, (&next).into(), (*current != next).into());
+            (self.runtime.api.end_resize)(
+                next.id,
+                (&next).into(),
+                next.canvas.scale,
+                (*current != next).into(),
+            );
         }
         if *current == next {
             return Ok(());
@@ -675,6 +697,9 @@ impl App {
             return;
         }
         let compact = ctx.screen_rect().width() < COMPACT_WIDTH;
+        if compact && !self.properties && self.scale_edit.is_some() {
+            self.finish_scale();
+        }
         if compact {
             if self.properties {
                 let mut open = true;
@@ -689,6 +714,9 @@ impl App {
                         open = !self.property_fields(ui, true);
                     });
                 self.properties = open;
+                if !open && self.scale_edit.is_some() {
+                    self.finish_scale();
+                }
             }
         } else {
             egui::SidePanel::right("inspector")
@@ -742,6 +770,8 @@ impl App {
                 self.apply();
             }
         });
+        let mut enter_field = None;
+        let mut scale_control = None;
         let Some(draft) = self.drafts.get_mut(&id) else {
             return closed;
         };
@@ -760,30 +790,42 @@ impl App {
                 ui.add_space(6.);
                 ui.strong(l.t("Web page", "网页"));
                 let label = field(ui, l.t("Display name", "显示名称"), &mut draft.label);
+                if confirmed(&label) {
+                    enter_field = Some(Field::Label);
+                }
                 status::actions(
                     &label,
-                    &[(
-                        Action::Type,
-                        l.t(
-                            "Name this source in the project list.",
-                            "设置工程来源列表中显示的名称。",
+                    &[
+                        (
+                            Action::Type,
+                            l.t(
+                                "Name this source in the project list.",
+                                "设置工程来源列表中显示的名称。",
+                            ),
                         ),
-                    )],
+                        (Action::Enter, l.t("Apply this field", "应用当前字段")),
+                    ],
                 );
                 let address = field(
                     ui,
                     l.t("URL or local file", "网址或本地文件"),
                     &mut draft.address,
                 );
+                if confirmed(&address) {
+                    enter_field = Some(Field::Address);
+                }
                 status::actions(
                     &address,
-                    &[(
-                        Action::Type,
-                        l.t(
-                            "Enter the web address or file path for this source.",
-                            "输入此来源的网址或文件路径。",
+                    &[
+                        (
+                            Action::Type,
+                            l.t(
+                                "Enter the web address or file path for this source.",
+                                "输入此来源的网址或文件路径。",
+                            ),
                         ),
-                    )],
+                        (Action::Enter, l.t("Apply this field", "应用当前字段")),
+                    ],
                 );
                 let choose = ui.small_button(l.t("Choose HTML file…", "选择 HTML 文件…"));
                 status_hint(
@@ -814,15 +856,21 @@ impl App {
                             egui::TextEdit::singleline(&mut draft.name),
                         )
                         .labelled_by(sender_label.id);
+                    if confirmed(&edit) {
+                        enter_field = Some(Field::Sender);
+                    }
                     status::actions(
                         &edit,
-                        &[(
-                            Action::Type,
-                            l.t(
-                                "Set the sender name to use when changes are applied.",
-                                "设置应用更改后使用的发送端名称。",
+                        &[
+                            (
+                                Action::Type,
+                                l.t(
+                                    "Set the sender name to use when changes are applied.",
+                                    "设置应用更改后使用的发送端名称。",
+                                ),
                             ),
-                        )],
+                            (Action::Enter, l.t("Apply this field", "应用当前字段")),
+                        ],
                     );
                     let hint = if active_name.is_some() && copy_name.is_empty() {
                         l.t(
@@ -869,9 +917,19 @@ impl App {
                 } else {
                     (&mut draft.stream_size.width, &mut draft.stream_size.height)
                 };
-                dimensions(ui, w, h, l, lock, &self.chrome);
+                if let Some(axis) = dimensions(ui, w, h, l, lock, &self.chrome) {
+                    enter_field = Some(Field::Dimensions(
+                        self.tool.view(),
+                        lock.is_none().then_some(axis),
+                    ));
+                }
                 if browser {
-                    frame_settings(ui, &mut draft.canvas, l, appearance::muted(ui));
+                    let (fps, scale) =
+                        frame_settings(ui, &mut draft.canvas, l, appearance::muted(ui));
+                    if confirmed(&fps) {
+                        enter_field = Some(Field::Fps);
+                    }
+                    scale_control = Some((scale, draft.canvas.scale));
                 }
                 ui.separator();
                 let css_header = egui::CollapsingHeader::new(l.t("Custom CSS", "自定义 CSS"))
@@ -913,6 +971,33 @@ impl App {
                     ),
                 );
             });
+        if let Some((r, value)) = scale_control {
+            let editing = r.dragged() || r.has_focus();
+            if self.scale_edit == Some(id)
+                && ui.input(|i| !i.focused || i.key_pressed(egui::Key::Escape))
+            {
+                if r.dragged() {
+                    r.ctx.stop_dragging();
+                }
+                self.cancel_resize();
+            } else {
+                if r.changed() && editing {
+                    self.offer_scale(
+                        id,
+                        value,
+                        ui.input(|i| i.viewport().minimized.unwrap_or(false)),
+                    );
+                }
+                if self.scale_edit == Some(id) && (!editing || r.drag_stopped() || confirmed(&r)) {
+                    self.finish_scale();
+                } else if r.changed() && !editing {
+                    self.apply_field(id, Field::Scale);
+                }
+            }
+        }
+        if let Some(field) = enter_field {
+            self.apply_field(id, field);
+        }
         closed
     }
     fn monitor(&mut self, ctx: &egui::Context) {
@@ -1019,20 +1104,6 @@ impl App {
                 ui.add_space(4.);
                 ui.separator();
                 self.output_toolbar(ui, &s);
-                if self.tool == ToolMode::BrowserPointer {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(
-                            appearance::accent(ui.visuals().dark_mode),
-                            l.t("Interacting with page", "正在与网页交互"),
-                        );
-                        let exit = ui.small_button(l.t("Exit", "退出"));
-                        let hint = l.t("Return to Main (Esc)", "返回主工具（Esc）");
-                        status_hint(&exit, hint);
-                        if exit.on_hover_text(hint).clicked() {
-                            self.set_tool(ToolMode::BrowserMain);
-                        }
-                    });
-                }
                 let view = self.tool.view();
                 let size = match view {
                     OutputView::Browser => s.browser_size(),
@@ -1201,6 +1272,11 @@ impl App {
                         self.next_preview = Instant::now() + Duration::from_millis(100);
                     }
                 }
+                let page_scale = self
+                    .scale_edit
+                    .filter(|&id| id == s.id)
+                    .and_then(|id| self.drafts.get(&id))
+                    .map_or(s.canvas.scale, |d| d.canvas.scale);
                 self.input_target = (self.tool == ToolMode::BrowserPointer
                     && !blocked
                     && can_preview
@@ -1212,7 +1288,7 @@ impl App {
                     id: s.id,
                     page: rect,
                     clip: area.intersect(ui.clip_rect()),
-                    css: (dims / s.canvas.scale).round().max(Vec2::splat(1.)),
+                    css: (dims / page_scale).round().max(Vec2::splat(1.)),
                 });
                 let painter = ui.painter_at(rect.intersect(area));
                 painter.rect_filled(rect, 3., Color32::from_rgb(51, 57, 58));
@@ -1770,7 +1846,8 @@ fn dimensions(
     l: Language,
     lock: &mut Option<AspectLock>,
     icons: &chrome::Icons,
-) {
+) -> Option<usize> {
+    let mut enter = None;
     let hint = appearance::muted(ui);
     let gap = ui.spacing().item_spacing.x;
     let field_width = ((ui.available_width() - 28. - 2. * gap) / 2.).max(1.);
@@ -1792,6 +1869,9 @@ fn dimensions(
                         egui::DragValue::new(value).range(1..=8192).suffix(" px"),
                     )
                     .labelled_by(labels[axis]);
+                if confirmed(&edit) {
+                    enter = Some(axis);
+                }
                 status::actions(
                     &edit,
                     &[
@@ -1851,9 +1931,15 @@ fn dimensions(
         }
     });
     [*width, *height] = size;
+    enter
 }
 
-fn frame_settings(ui: &mut egui::Ui, c: &mut Canvas, l: Language, hint: Color32) {
+fn frame_settings(
+    ui: &mut egui::Ui,
+    c: &mut Canvas,
+    l: Language,
+    hint: Color32,
+) -> (egui::Response, egui::Response) {
     ui.columns(2, |col| {
         let fps_label = col[0].colored_label(hint, l.t("Frame rate", "帧率"));
         let fps = col[0]
@@ -1892,7 +1978,8 @@ fn frame_settings(ui: &mut egui::Ui, c: &mut Canvas, l: Language, hint: Color32)
                 ),
             )],
         );
-    });
+        (fps, scale)
+    })
 }
 
 #[cfg(test)]
@@ -2048,6 +2135,8 @@ mod history_tests {
             quitting: false,
             resize_owner: None,
             tool: ToolMode::default(),
+            browser_pointer: false,
+            scale_edit: None,
             page_input: Default::default(),
             input_target: None,
             fallback_views: BTreeMap::new(),
@@ -2343,8 +2432,8 @@ mod history_tests {
                 &[
                     Event::Open(2),
                     Event::Begin(2),
-                    Event::Offer(2, 1280, 720),
-                    Event::End(2, linked(1280, 720), 1),
+                    Event::Offer(2, 1280, 720, 1.0),
+                    Event::End(2, linked(1280, 720), 1.0, 1),
                     Event::Resize(2, linked(1920, 1080))
                 ]
             );
@@ -2395,9 +2484,9 @@ mod history_tests {
                 &[
                     Event::Open(1),
                     Event::Begin(1),
-                    Event::End(1, linked(1920, 1080), 0),
+                    Event::End(1, linked(1920, 1080), 1.0, 0),
                     Event::Begin(1),
-                    Event::End(1, linked(1920, 1080), 0)
+                    Event::End(1, linked(1920, 1080), 1.0, 0)
                 ]
             )
         });

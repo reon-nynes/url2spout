@@ -105,8 +105,8 @@ pub struct Api {
     pub clear_cache: extern "C" fn() -> i32,
     navigate_page: extern "C" fn(u64, *const c_char) -> i32,
     pub begin_resize: extern "C" fn(u64),
-    pub offer_viewport: extern "C" fn(u64, u32, u32),
-    pub end_resize: extern "C" fn(u64, OutputSizes, i32),
+    pub offer_viewport: extern "C" fn(u64, u32, u32, f32),
+    pub end_resize: extern "C" fn(u64, OutputSizes, f32, i32),
     pub place_preview: extern "C" fn(u64, isize, PreviewPlacement) -> i32,
     pub detach_preview: extern "C" fn(u64),
     pub move_preview: extern "C" fn(u64, PreviewPlacement) -> i32,
@@ -176,8 +176,8 @@ pub(crate) mod test_backend {
     pub(crate) enum Event {
         Input(u64, crate::browser_input::InputKind),
         Begin(u64),
-        Offer(u64, u32, u32),
-        End(u64, OutputSizes, i32),
+        Offer(u64, u32, u32, f32),
+        End(u64, OutputSizes, f32, i32),
         Open(u64),
         Close(u64),
         Navigate(u64, String),
@@ -229,11 +229,11 @@ pub(crate) mod test_backend {
     extern "C" fn begin_resize(id: u64) {
         EVENTS.with_borrow_mut(|e| e.push(Event::Begin(id)));
     }
-    extern "C" fn offer_viewport(id: u64, w: u32, h: u32) {
-        EVENTS.with_borrow_mut(|e| e.push(Event::Offer(id, w, h)));
+    extern "C" fn offer_viewport(id: u64, w: u32, h: u32, scale: f32) {
+        EVENTS.with_borrow_mut(|e| e.push(Event::Offer(id, w, h, scale)));
     }
-    extern "C" fn end_resize(id: u64, sizes: OutputSizes, c: i32) {
-        EVENTS.with_borrow_mut(|e| e.push(Event::End(id, sizes, c)));
+    extern "C" fn end_resize(id: u64, sizes: OutputSizes, scale: f32, c: i32) {
+        EVENTS.with_borrow_mut(|e| e.push(Event::End(id, sizes, scale, c)));
     }
     extern "C" fn no_input(id: u64, kind: crate::browser_input::InputKind, _: *const c_char) {
         EVENTS.with_borrow_mut(|e| e.push(Event::Input(id, kind)));

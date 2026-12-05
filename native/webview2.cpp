@@ -1015,8 +1015,8 @@ void begin_resize(uint64_t id) {
     p.offered = false;
   });
 }
-void offer_viewport(uint64_t id, unsigned w, unsigned h) {
-  if (!offers.put(id, {w, h}))
+void offer_viewport(uint64_t id, unsigned w, unsigned h, float scale) {
+  if (!offers.put(id, {w, h, scale}))
     return;
   auto *command = new std::function<void()>([id] {
     auto size = offers.take(id);
@@ -1026,7 +1026,8 @@ void offer_viewport(uint64_t id, unsigned w, unsigned h) {
     auto &p = *it->second;
     p.offered = true;
     try {
-      p.viewport(size->first, size->second);
+      p.scale = size->scale;
+      p.viewport(size->width, size->height);
     } catch (...) {
       p.handle_failure(problem());
     }
@@ -1037,7 +1038,7 @@ void offer_viewport(uint64_t id, unsigned w, unsigned h) {
     offers.take(id);
   }
 }
-void end_resize(uint64_t id, OutputSizes sizes, int commit) {
+void end_resize(uint64_t id, OutputSizes sizes, float scale, int commit) {
   offers.take(id);
   with_page(id, [=](Page &p) {
     if (!p.holding)
@@ -1046,7 +1047,7 @@ void end_resize(uint64_t id, OutputSizes sizes, int commit) {
     p.thaw();
     if (p.pixel && !p.offered)
       p.fresh_pixel_capture();
-    p.resize(commit ? sizes : p.committed, p.fps, p.scale, p.offered);
+    p.resize(commit ? sizes : p.committed, p.fps, scale, p.offered);
     p.offered = false;
   });
 }

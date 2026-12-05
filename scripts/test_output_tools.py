@@ -316,7 +316,6 @@ def exercise(engine, profile, address, page):
         key(hwnd, 65, ctrl=True)
         type_text(str(width))
         key(hwnd, 13)
-        click("Apply changes")
 
     def receiver_check(phase="dual-square"):
         subprocess.run(

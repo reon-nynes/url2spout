@@ -20,6 +20,9 @@ impl ToolMode {
 
 impl App {
     pub(super) fn set_tool(&mut self, tool: ToolMode) {
+        if tool != ToolMode::StreamMain {
+            self.browser_pointer = tool == ToolMode::BrowserPointer;
+        }
         if self.tool != tool {
             self.release_input();
             self.cancel_resize();
@@ -129,7 +132,11 @@ impl App {
         let l = self.config.language;
         for (tool, label, short, hint) in [
             (
-                ToolMode::BrowserMain,
+                if self.browser_pointer {
+                    ToolMode::BrowserPointer
+                } else {
+                    ToolMode::BrowserMain
+                },
                 l.t("Browser output", "浏览器输出"),
                 l.t("Browser", "浏览器"),
                 l.t(
@@ -190,7 +197,10 @@ impl App {
                 self.runtime.active.get(&s.id).is_some_and(|a| {
                     !a.paused && a.stats.failed == 0 && a.stats.browser_frames > 0
                 }) && !self.config.energy_saving;
-            let hint = if live {
+            let pointer = self.tool == ToolMode::BrowserPointer;
+            let hint = if pointer {
+                l.t("Return to Main (Esc).", "返回主工具（Esc）。")
+            } else if live {
                 l.t(
                     "Select Pointer to interact with the page.",
                     "选择指针工具以与网页交互。",
@@ -209,22 +219,18 @@ impl App {
                     l.t("Pointer", "指针"),
                     hint,
                     self.tool == ToolMode::BrowserPointer,
-                    live,
+                    live || pointer,
                 )
                 .clicked()
             {
-                self.set_tool(ToolMode::BrowserPointer);
+                self.set_tool(if self.tool == ToolMode::BrowserPointer {
+                    ToolMode::BrowserMain
+                } else {
+                    ToolMode::BrowserPointer
+                });
             }
         }
         self.sync_button(ui, s);
-        let zoom = ui.small(format!("{:.0}%", 100. * self.pose(s).zoom_over_fit));
-        super::status::actions(
-            &zoom,
-            &[(
-                super::Action::Hover,
-                l.t("Zoom relative to Fit view.", "相对于适配视图的缩放比例。"),
-            )],
-        );
         if self
             .chrome
             .button(
@@ -243,6 +249,14 @@ impl App {
             self.cancel_resize();
             self.navigate(s, ViewPose::default());
         }
+        let zoom = ui.small(format!("{:.0}%", 100. * self.pose(s).zoom_over_fit));
+        super::status::actions(
+            &zoom,
+            &[(
+                super::Action::Hover,
+                l.t("Zoom relative to Fit view.", "相对于适配视图的缩放比例。"),
+            )],
+        );
     }
 
     fn sync_button(&mut self, ui: &mut egui::Ui, s: &Source) {

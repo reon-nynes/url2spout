@@ -56,15 +56,41 @@ impl Icons {
         let response = ui.add_enabled(enabled, |ui: &mut Ui| {
             let (rect, response) = ui.allocate_exact_size(Vec2::splat(27.), egui::Sense::click());
             let mut style = ui.style().interact_selectable(&response, selected);
-            if key == "link-break" {
+            let dark = ui.visuals().dark_mode;
+            let red = if dark {
+                egui::Color32::from_rgb(255, 156, 152)
+            } else {
+                egui::Color32::from_rgb(163, 55, 58)
+            };
+            let link = matches!(key, "link" | "link-break");
+            if link {
                 style.weak_bg_fill = egui::Color32::TRANSPARENT;
-                style.bg_stroke = if response.hovered() {
-                    egui::Stroke::new(1.0_f32, style.fg_stroke.color)
+                style.fg_stroke.color = ui.style().interact(&response).fg_stroke.color;
+                style.bg_stroke = egui::Stroke::new(
+                    if response.hovered() || response.has_focus() {
+                        2.0_f32
+                    } else {
+                        1.5_f32
+                    },
+                    if key == "link" {
+                        if dark {
+                            egui::Color32::from_rgb(125, 212, 150)
+                        } else {
+                            egui::Color32::from_rgb(47, 123, 70)
+                        }
+                    } else {
+                        red
+                    },
+                );
+            } else if key == "cursor-click" && selected {
+                style.weak_bg_fill = if dark {
+                    egui::Color32::from_rgb(102, 62, 64)
                 } else {
-                    egui::Stroke::NONE
+                    egui::Color32::from_rgb(251, 218, 217)
                 };
+                style.fg_stroke.color = red;
             }
-            let outline = if response.has_focus() {
+            let outline = if response.has_focus() && !link {
                 egui::Stroke::new(2.0_f32, ui.visuals().selection.stroke.color)
             } else {
                 style.bg_stroke
@@ -190,7 +216,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn output_sync_uses_the_selected_tool_fill_and_keeps_the_broken_link_transparent() {
+    fn sync_color_is_in_the_outline_and_pointer_selection_has_a_red_fill() {
         for dark in [false, true] {
             let ctx = egui::Context::default();
             ctx.set_visuals(if dark {
@@ -199,9 +225,8 @@ mod tests {
                 egui::Visuals::light()
             });
             let icons = Icons::new(&ctx);
-            let mut selected_fill = None;
             for (key, selected, enabled) in [
-                ("main-tool", true, true),
+                ("cursor-click", true, true),
                 ("link", true, true),
                 ("link-break", false, true),
                 ("link-break", false, false),
@@ -218,16 +243,14 @@ mod tests {
                     egui::Shape::Rect(r) if r.rect == rect => Some(r),
                     _ => None,
                 });
-                if selected {
-                    let fill = background.unwrap().fill;
-                    if key == "main-tool" {
-                        selected_fill = Some(fill);
-                    } else {
-                        assert_eq!(Some(fill), selected_fill);
-                    }
-                } else if let Some(background) = background {
-                    assert_eq!(background.fill.a(), 0);
-                    assert!(background.stroke.is_empty());
+                let r = background.unwrap();
+                if key == "cursor-click" {
+                    assert!(r.fill.r() > r.fill.g() && r.fill.r() > r.fill.b());
+                } else {
+                    assert_eq!(r.fill.a(), 0);
+                    assert!(r.stroke.width > 0.);
+                    let c = r.stroke.color;
+                    assert_eq!(c.g() > c.r(), key == "link");
                 }
                 assert!(frame.shapes.iter().any(|s| matches!(
                     &s.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == icons.0[key].id()
