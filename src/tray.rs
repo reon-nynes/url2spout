@@ -5,7 +5,7 @@ use std::sync::{
 };
 use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem},
-    Icon, TrayIcon, TrayIconBuilder,
+    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
 };
 pub struct Tray {
     _icon: TrayIcon,
@@ -19,7 +19,7 @@ impl Tray {
         self.show
             .set_text(lang.t("Open url2spout", "打开 url2spout"));
         self.exit
-            .set_text(lang.t("Quit url2spout", "退出 url2spout"));
+            .set_text(lang.t("Quit url2spout", "彻底退出 url2spout"));
     }
     pub fn new(
         ctx: &Context,
@@ -31,11 +31,13 @@ impl Tray {
         }
         #[link(name = "user32")]
         extern "system" {
-            fn ShowWindowAsync(hwnd: isize, cmd: i32) -> i32;
+            fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+            fn IsIconic(hwnd: isize) -> i32;
+            fn SetForegroundWindow(hwnd: isize) -> i32;
         }
         let menu = Menu::new();
         let show = MenuItem::new(lang.t("Open url2spout", "打开 url2spout"), true, None);
-        let exit = MenuItem::new(lang.t("Quit url2spout", "退出 url2spout"), true, None);
+        let exit = MenuItem::new(lang.t("Quit url2spout", "彻底退出 url2spout"), true, None);
         menu.append_items(&[&show, &exit])
             .map_err(|e| e.to_string())?;
         let mut pixels = vec![0; 32 * 32 * 4];
@@ -54,6 +56,7 @@ impl Tray {
         let icon = Icon::from_rgba(pixels, 32, 32).map_err(|e| e.to_string())?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
             .with_tooltip("url2spout")
             .with_icon(icon)
             .build()
@@ -65,23 +68,36 @@ impl Tray {
         let ctx = ctx.clone();
         let show_id = show.id().clone();
         let exit_id = exit.id().clone();
+        let activate = move |exit: bool| {
+            if exit {
+                q.store(true, Ordering::Release);
+            } else {
+                r.store(true, Ordering::Release);
+            }
+            // Hidden windows can stop painting. Wake the HWND so egui gets a
+            // frame for the requested action. Keep its maximized state intact.
+            unsafe {
+                let show = if IsIconic(hwnd) != 0 { 9 } else { 5 };
+                ShowWindow(hwnd, show);
+                SetForegroundWindow(hwnd);
+            }
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            ctx.request_repaint();
+        };
+        let open = activate.clone();
+        let tray_id = tray.id().clone();
+        TrayIconEvent::set_event_handler(Some(move |event| {
+            if matches!(event, TrayIconEvent::Click {
+                id, button: MouseButton::Left, button_state: MouseButtonState::Up, ..
+            } if id == tray_id)
+            {
+                open(false);
+            }
+        }));
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             if event.id == show_id || event.id == exit_id {
-                r.store(true, Ordering::Release);
-                // A hidden winit window can stop producing paints. Wake the HWND
-                // so the queued viewport commands can be processed.
-                unsafe {
-                    ShowWindowAsync(hwnd, 9);
-                }
-                ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                if event.id == exit_id {
-                    q.store(true, Ordering::Release);
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                } else {
-                    ctx.send_viewport_cmd(ViewportCommand::Focus);
-                }
-                ctx.request_repaint();
+                activate(event.id == exit_id);
             }
         }));
         Ok(Self {

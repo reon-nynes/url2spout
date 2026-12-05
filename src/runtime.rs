@@ -51,7 +51,7 @@ impl Runtime {
         if !self.active.contains_key(&old.id) {
             return Ok(());
         }
-        if old.address != new.address || old.name != new.name {
+        if old.name.trim() != new.name.trim() {
             let paused = self.active[&old.id].paused;
             self.stop(old.id);
             if let Err(error) = self.start(new, transparent) {
@@ -66,9 +66,12 @@ impl Runtime {
                 self.set_paused(new.id, true);
             }
         } else {
+            if old.address != new.address {
+                self.api.navigate(new)?;
+            }
             let c = new.canvas;
-            if c != old.canvas {
-                (self.api.resize)(new.id, c.width, c.height, c.fps, c.scale);
+            if c != old.canvas || new.stream_size != old.stream_size {
+                (self.api.resize)(new.id, new.into(), c.fps, c.scale);
             }
             if old.css != new.css {
                 self.api.css(new, transparent);
@@ -88,5 +91,39 @@ impl Drop for Runtime {
         for &id in self.active.keys() {
             (self.api.close)(id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::test_backend::{Event, API, EVENTS};
+    use crate::source::Canvas;
+
+    #[test]
+    fn paused_url_edit_and_undo_keep_the_registered_sender() {
+        let mut runtime = Runtime {
+            api: &API,
+            active: BTreeMap::new(),
+        };
+        let old = Source::new(1, "https://example.org/a", Canvas::default());
+        let mut new = old.clone();
+        new.address = "https://example.org/b".into();
+        new.name = format!("  {}  ", old.name);
+        runtime.start(&old, true).unwrap();
+        runtime.set_paused(1, true);
+        runtime.apply(&old, &new, true).unwrap();
+        runtime.apply(&new, &old, true).unwrap();
+        assert!(runtime.active[&1].paused);
+        EVENTS.with_borrow(|events| {
+            assert_eq!(
+                events,
+                &[
+                    Event::Open(1),
+                    Event::Navigate(1, new.address.clone()),
+                    Event::Navigate(1, old.address.clone())
+                ]
+            )
+        });
     }
 }

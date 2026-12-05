@@ -1,0 +1,17 @@
+event,tick_ms,requested_width,requested_height,paint_width,paint_height,commit
+accelerated_paint,167764468,1000,600,1000,600,
+accelerated_paint,167764500,1000,600,1000,600,
+accelerated_paint,167764531,1000,600,1000,600,
+accelerated_paint,167764562,1000,600,1000,600,
+accelerated_paint,167764609,1509,600,1000,600,
+accelerated_paint,167764625,1509,600,1509,600,
+accelerated_paint,167764671,1509,600,1509,600,
+accelerated_paint,167764703,1509,600,1509,600,
+accelerated_paint,167764734,1509,600,1509,600,
+end,,,,,,0
+accelerated_paint,167765203,1000,600,1000,600,
+accelerated_paint,167765234,1000,600,1000,600,
+accelerated_paint,167765265,1000,600,1000,600,
+accelerated_paint,167765296,1000,600,1000,600,
+accelerated_paint,167765328,900,649,1000,600,
+end,,,,,,0

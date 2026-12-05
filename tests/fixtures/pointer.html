@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Interactive overlay fixture</title>
+<style>
+  :root {font: 16px system-ui; color-scheme: dark}
+  body {margin:0; height:240vh; background:transparent}
+  i {position:fixed; width:20%; height:20%; pointer-events:none}
+  #tl {left:0;top:0;background:red}
+  #tr {right:0;top:0;background:lime}
+  #bl {left:0;bottom:0;background:blue}
+  #br {right:0;bottom:0;background:rgba(255,255,0,.5)}
+  button,input {position:fixed; left:33%; width:34%; box-sizing:border-box; height:12%; border:0; border-radius:4px; text-align:center; color:white; font:inherit}
+  button {top:31%;background:rgb(124,34,186)}
+  input {top:58%;background:rgb(12,86,114)}
+</style>
+<i id="tl"></i><i id="tr"></i><i id="bl"></i><i id="br"></i>
+<button id="action">Change marker</button>
+<input id="entry" aria-label="Overlay text" placeholder="Type here" autocomplete="off">
+<script>
+let seq = 0, chain = Promise.resolve();
+function report(type, e = {}) {
+  const record = JSON.stringify({seq: ++seq, type, trusted:e.isTrusted, target:e.target?.id, key:e.key,
+    ctrl:e.ctrlKey, buttons:e.buttons, button:e.button, x:e.clientX, y:e.clientY, scrollY,
+    actionCenter:[action.offsetLeft+action.offsetWidth/2,action.offsetTop+action.offsetHeight/2],
+    value:entry.value, viewport:[innerWidth,innerHeight],source:location.pathname});
+  chain = chain.then(() => fetch('/events', {method:'POST',body:record}));
+}
+action.onclick = () => tl.style.background = 'cyan';
+for (const t of ['mousedown','mouseup','keydown','keyup','wheel','input','click','scroll','blur'])
+  addEventListener(t,e=>report(t,e),true);
+addEventListener('mousemove',e=>{if(e.buttons)report('drag',e)});
+if(location.pathname==='/paste') entry.focus();
+report('ready');
+</script>

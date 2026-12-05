@@ -4,3 +4,5 @@
 /dist/
 /dist-webview2/
 /dist-cef/
+
+__pycache__/

@@ -1,4 +1,4 @@
-param([string[]]$Executable,[switch]$KeepArtifacts)
+param([string[]]$Executable,[string[]]$Archive,[switch]$KeepArtifacts)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $receiver=Join-Path $root 'target/native/Release/receiver.exe'
@@ -14,7 +14,8 @@ $profile=New-Item -Type Directory -Force "$work/profile"
 $exe=Join-Path $delivery.FullName '直播输出.exe'
 $sender="Portable-$PID"
 $fixture=(Resolve-Path "$root/tests/fixtures/overlay.html").Path
-@{version=1;language='zh-CN';sources=@(@{id=1;label='演播室字幕';name=$sender;address=$fixture;css='';canvas=@{width=1920;height=1080;fps=30;scale=1}});autostart=$true;last_running=@(1)} | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM "$profile/sources.json"
+$sources=@(@{id=1;label='演播室字幕';name=$sender;address=$fixture;css='';canvas=@{width=1920;height=1080;fps=30;scale=1}})
+& "$PSScriptRoot/project-fixture.ps1" $profile.FullName $sources @(1) @{language='zh-CN'}
 $localBefore=$env:LOCALAPPDATA
 $profileBefore=$env:URL2SPOUT_PROFILE
 $passed=$false
@@ -67,12 +68,13 @@ try{
                 & $receiver $sender
                 if($LASTEXITCODE){throw 'External Spout pixel check failed'}
             }finally{
-                $null=[AppWindow]::PostMessage($window,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
-                if(!$app.WaitForExit(15000)){throw 'Native desktop did not exit within 15 seconds'}
+                [AppWindow]::Quit($app.Id)
+                $shutdownMs=if($hasCef){60000}else{15000}
+                if(!$app.WaitForExit($shutdownMs)){throw "Native desktop did not exit within $shutdownMs ms"}
                 if($app.ExitCode -ne 0){throw "Native desktop PID $($app.Id) exited with code [$($app.ExitCode)]"}
             }
-            $saved=Get-Content -Raw "$profile/sources.json" | ConvertFrom-Json
-            if($saved.language -ne 'zh-CN' -or $saved.sources[0].label -ne '演播室字幕' -or $saved.sources[0].name -ne $sender){throw 'Source identity or language was lost'}
+            $saved=Get-Content -Raw "$profile/Studio.url2spout" | ConvertFrom-Json
+            if((Get-Content -Raw "$profile/workspace-session.json" | ConvertFrom-Json).preferences.language -ne 'zh-CN' -or $saved.sources[0].label -ne '演播室字幕' -or $saved.sources[0].name -ne $sender){throw 'Source identity or language was lost'}
             if(@(Get-ChildItem -LiteralPath $delivery -Force).Count -ne 1){throw 'Unexpected files beside the launcher'}
             Write-Output "PASS $mode launch, single-file delivery, Chinese profile, Spout transparency and motion"
         }
@@ -80,6 +82,31 @@ try{
         foreach($dir in $priorRuntimes){
             if(!(Test-Path -LiteralPath "$dir/.ready")){throw 'An edition displaced a previously extracted runtime'}
         }
+    }
+    # The public folder distributions should match the tested embedded payloads
+    # and work when extracted directly, without the self-extracting launcher.
+    foreach($zip in $Archive){
+        $digest=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        if($digest -notin @($priorRuntimes | ForEach-Object {Get-Content -Raw -LiteralPath "$_/.ready"})){
+            throw "ZIP is not the embedded payload of a tested launcher: $zip"
+        }
+        $unpacked=Join-Path $work "ZIP $digest"
+        [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $zip).Path,$unpacked)
+        $app=Start-Process -FilePath "$unpacked/url2spout.exe" -WorkingDirectory $unpacked -WindowStyle Hidden -PassThru
+        try{
+            $deadline=(Get-Date).AddSeconds(60)
+            while([AppWindow]::Find($app.Id) -eq [IntPtr]::Zero){
+                if($app.HasExited -or (Get-Date) -ge $deadline){throw "No desktop window from $zip"}
+                Start-Sleep -Milliseconds 100
+            }
+            & $receiver $sender
+            if($LASTEXITCODE){throw "External Spout pixel check failed for $zip"}
+            [AppWindow]::Quit($app.Id)
+            if(!$app.WaitForExit(60000) -or $app.ExitCode -ne 0){throw "Extracted host failed to exit for $zip"}
+        }finally{
+            if(!$app.HasExited){$app.Kill(); $app.WaitForExit()}
+        }
+        Write-Output "PASS $(Split-Path $zip -Leaf) matches tested payload, extracted launch, Spout transparency and motion"
     }
     $passed=$true
     if($KeepArtifacts){Write-Output "Test directory: $work"}

@@ -52,6 +52,6 @@ Create `src/history.rs` for entry order and draft merging. Register it in `src/l
 
 - [ ] Add `history_shortcut_` tests for Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z, typing in a URL/CSS/numeric editor, a modal and a resize drag. Test command dispatch with actual egui focus and event consumption as well as the chord mapping. A focused editor must see its keystroke once.
 - [ ] Run `cargo test --locked history_shortcut` and confirm failure before wiring the controls.
-- [ ] Add Undo and Redo buttons showing the target label and chord, disabled when unavailable or blocked. Route each action at most once per input event. Property editing in the normal panel must still allow global commands outside focused text fields. Document session scope, shortcut focus and URL reload behavior in both README quick starts.
+- [ ] Label the buttons Undo and Redo, with the target source and shortcut in the tooltip. Disable the buttons when unavailable or blocked. Route each action at most once per input event. Property editing in the normal panel must still allow global commands outside focused text fields. Document session scope, shortcut focus and URL reload behavior in both README quick starts.
 - [ ] Run `cargo test --locked`. In a staged app apply URL and CSS to A, resize B, select A, undo twice and redo twice. Verify selection, preview and property values on every step. Restart and check final saved properties and empty history.
 - [ ] Commit the verified controls and documentation. No native preview changes are needed for this deliverable.

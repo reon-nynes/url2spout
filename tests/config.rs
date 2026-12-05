@@ -39,6 +39,21 @@ fn unknown_version_is_rejected() {
 }
 
 #[test]
+fn legacy_tray_setting_is_ignored_and_retired_on_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sources.json");
+    for tray in [true, false] {
+        std::fs::write(&path, format!(r#"{{"version":1,"tray":{tray}}}"#)).unwrap();
+        let loaded = Config::load(&path).unwrap();
+        assert!(loaded == Config::default());
+        loaded.save(&path).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(json.get("tray").is_none());
+    }
+}
+
+#[test]
 fn interrupted_replace_keeps_last_complete_settings() {
     use std::os::windows::fs::OpenOptionsExt;
     let dir = tempfile::tempdir().unwrap();

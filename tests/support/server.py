@@ -15,6 +15,20 @@ class Handler(BaseHTTPRequestHandler):
                 assets += 1
                 (directory / "asset-count").write_text(str(assets))
             data, kind, cache = b"window.loaded=true", "text/javascript", "public, max-age=3600"
+        elif self.path == "/navigation":
+            # Animate away from the green sample so both receiver staging buffers update.
+            data = (b"<style>main{position:fixed;inset:0;background:lime}"
+                    b"b{position:fixed;left:64px;top:0;width:16px;height:16px}</style><main></main><b></b>"
+                    b"<script>const marker=document.querySelector('b');"
+                    b"function tick(time=0){marker.style.background=Math.floor(time/100)%2?'red':'blue';"
+                    b"requestAnimationFrame(tick)}tick()</script>")
+            kind, cache = "text/html", "no-store"
+        elif self.path == "/responsive":
+            data = (Path(__file__).parents[1] / "fixtures" / "responsive.html").read_bytes()
+            kind, cache = "text/html", "no-store"
+        elif self.path in ("/viewport/500","/viewport/800"):
+            (directory / ("viewport-" + self.path.rsplit("/",1)[1])).touch()
+            data, kind, cache = b"", "text/plain", "no-store"
         elif self.path == "/counter":
             data = (Path(__file__).parents[1] / "fixtures" / "counter.html").read_bytes()
             kind, cache = "text/html", "no-store"
